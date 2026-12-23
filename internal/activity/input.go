@@ -13,9 +13,18 @@ import (
 type inputMonitor interface {
 	Name() string
 	Snapshot() inputSnapshot
+	// Check confirms that the observer still answers and still covers every
+	// input device. The controller calls it right before each burst, so the
+	// observers can sleep until there is input instead of proving that they
+	// are alive all the time. After an error Snapshot reports it too, unless
+	// ctx ended.
+	Check(ctx context.Context) error
 	SeedIdle(time.Duration, uint64)
 	Close() error
 }
+
+// observerTimeout is how long an observer may take to answer Check.
+const observerTimeout = time.Second
 
 type inputSnapshot struct {
 	Idle       time.Duration
@@ -32,23 +41,28 @@ type inputState struct {
 	generation uint64
 	held       map[uint64]bool
 	err        error
-	changed    chan struct{}
+	changed    chan struct{} // nil until a snapshot asks for it
 }
 
 func newInputState(now func() time.Time) *inputState {
-	return &inputState{now: now, last: now(), held: make(map[uint64]bool), changed: make(chan struct{})}
+	return &inputState{now: now, last: now(), held: make(map[uint64]bool)}
 }
 
 func (s *inputState) Snapshot() inputSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
 	return inputSnapshot{Idle: max(s.now().Sub(s.last), 0), Generation: s.generation,
 		Held: len(s.held) > 0, Err: s.err, Changed: s.changed}
 }
 
 func (s *inputState) signal() {
-	close(s.changed)
-	s.changed = make(chan struct{})
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
 }
 
 // key identifies transient held state only. Motion uses key=0; no input values
@@ -84,6 +98,49 @@ func (s *inputState) SeedIdle(idle time.Duration, generation uint64) {
 		s.last = s.now().Add(-max(idle, 0))
 	}
 }
+
+// pinger asks an observer thread to answer: Check sends an acknowledgement
+// channel and wakes the thread, which closes it once it has handled all the
+// input that was waiting.
+type pinger chan chan struct{}
+
+func newPinger() pinger { return make(pinger, 1) }
+
+// ping returns nil when the thread answered, errNoAnswer when it did not in
+// time, and early when it ended or ctx did.
+func (p pinger) ping(ctx context.Context, wake func(), done <-chan struct{}) error {
+	ack := make(chan struct{})
+	timeout := time.NewTimer(observerTimeout)
+	defer timeout.Stop()
+	select {
+	case p <- ack:
+	default:
+		return errNoAnswer // the thread never took the last one
+	}
+	wake()
+	select {
+	case <-ack:
+		return nil
+	case <-done:
+		return nil // the thread recorded why it ended
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timeout.C:
+		return errNoAnswer
+	}
+}
+
+// pending returns the acknowledgement to close, or nil.
+func (p pinger) pending() chan struct{} {
+	select {
+	case ack := <-p:
+		return ack
+	default:
+		return nil
+	}
+}
+
+var errNoAnswer = errors.New("the input observer did not answer")
 
 // monitorFailure is never an injector failure and must not trigger failover.
 type monitorFailure struct{ error }

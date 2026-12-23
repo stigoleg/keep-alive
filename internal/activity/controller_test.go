@@ -216,6 +216,12 @@ func (h *harness) last() Status {
 }
 
 // states lists reported states with consecutive duplicates removed.
+func (h *harness) all() []Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]Status(nil), h.statuses...)
+}
+
 func (h *harness) states() []State {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -832,5 +838,6 @@ func TestControllerWithoutVerifierBacksOffWhenTheUserTakesThePointer(t *testing.
 
 type fakeMonitor struct{ *inputState }
 
-func (fakeMonitor) Name() string { return "fake user input" }
-func (fakeMonitor) Close() error { return nil }
+func (fakeMonitor) Name() string                  { return "fake user input" }
+func (f fakeMonitor) Check(context.Context) error { return f.Snapshot().Err }
+func (fakeMonitor) Close() error                  { return nil }

@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -30,14 +30,22 @@ func syntheticDevice(name string) bool {
 		name == "Virtual core XTEST pointer" || name == "Virtual core XTEST keyboard"
 }
 
+// xInputEventLimit is how long xinput may take to print one event. A longer
+// gap leaves input that is known to exist but not counted.
+const xInputEventLimit = 200 * time.Millisecond
+
 type xInputMonitor struct {
 	*inputState
-	cancel  context.CancelFunc
-	done    chan struct{}
-	pending atomic.Int64
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 func (*xInputMonitor) Name() string { return "XInput2 raw user input" }
+
+// Check has nothing to ask xinput: it reports new and removed devices, and
+// its end is noticed at once.
+func (m *xInputMonitor) Check(context.Context) error { return m.Snapshot().Err }
+
 func (m *xInputMonitor) Close() error {
 	m.cancel()
 	<-m.done
@@ -176,6 +184,9 @@ func openXInputMonitor(parent context.Context) (inputMonitor, error) {
 	cmd := exec.CommandContext(ctx, "xinput", "test-xi2", "--root")
 	// Raw data is parsed in memory only; never capture stderr or stdout in logs.
 	cmd.Stderr = io.Discard
+	// Ctrl+C in the terminal goes to the whole foreground process group;
+	// "keepalive run" outlives it, and so must the observer.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	pipe, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -194,6 +205,13 @@ func openXInputMonitor(parent context.Context) (inputMonitor, error) {
 		parser := xInputParser{state: m.inputState, devices: devices}
 		scanner := bufio.NewScanner(pipe)
 		first := true
+		incomplete := time.AfterFunc(time.Hour, func() {
+			m.fail(errors.New("incomplete XInput raw event; monitoring must be refreshed"))
+			cancel()
+		})
+		incomplete.Stop()
+		defer incomplete.Stop()
+		pending := false
 		for scanner.Scan() {
 			if first {
 				close(firstOutput)
@@ -204,33 +222,18 @@ func openXInputMonitor(parent context.Context) (inputMonitor, error) {
 				cancel()
 				break
 			}
-			if parser.pending {
-				if m.pending.Load() == 0 {
-					m.pending.Store(time.Now().UnixNano())
+			if parser.pending != pending {
+				pending = parser.pending
+				if pending {
+					incomplete.Reset(xInputEventLimit)
+				} else {
+					incomplete.Stop()
 				}
-			} else {
-				m.pending.Store(0)
 			}
 		}
-		m.fail(&Unavailable{Reason: "XInput observer stopped; keyboard and mouse coverage is unavailable", Hint: "check xinput and your X11 session; keepalive retries in 60 seconds"})
+		m.fail(&Unavailable{Reason: "XInput observer stopped; keyboard and mouse coverage is unavailable", Hint: "check xinput and your X11 session; keepalive keeps trying"})
 		cancel()
 		_ = cmd.Wait()
-	}()
-	go func() {
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if since := m.pending.Load(); since != 0 && time.Since(time.Unix(0, since)) > 50*time.Millisecond {
-					m.fail(errors.New("incomplete XInput raw event; monitoring must be refreshed"))
-					cancel()
-					return
-				}
-			}
-		}
 	}()
 	startup := time.NewTimer(cmdTimeout)
 	defer startup.Stop()

@@ -3,6 +3,7 @@ package activity
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -166,10 +167,9 @@ func TestInputAtEndOfPathSkipsShiftAndFailover(t *testing.T) {
 	}
 }
 
-func TestMonitorRecoveryRequiresFreshIdleAndRetriesEveryMinute(t *testing.T) {
+func TestMonitorRecoveryIsQuickAndRequiresFreshIdle(t *testing.T) {
 	attempts := 0
-	var h *harness
-	h = newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
 		d.monitor = func(context.Context) (inputMonitor, error) {
 			attempts++
 			if attempts > 1 {
@@ -181,9 +181,9 @@ func TestMonitorRecoveryRequiresFreshIdleAndRetriesEveryMinute(t *testing.T) {
 	h.runFor(3 * time.Minute)
 	n := h.m.burstCount()
 	h.m.input.fail(errors.New("lost coverage"))
-	h.runFor(59 * time.Second)
-	if attempts != 1 || h.m.burstCount() != n || h.last().State != StateDegraded {
-		t.Fatalf("lost coverage: attempts=%d status=%+v", attempts, h.last())
+	h.runFor(time.Second)
+	if st := h.last(); attempts != 1 || st.State != StateWaitingIdle {
+		t.Fatalf("one failure: attempts=%d status=%+v, want a quiet retry", attempts, st)
 	}
 	h.runFor(3 * time.Second)
 	if attempts != 2 {
@@ -196,6 +196,166 @@ func TestMonitorRecoveryRequiresFreshIdleAndRetriesEveryMinute(t *testing.T) {
 	h.runFor(6 * time.Second)
 	if h.m.burstCount() != n+1 {
 		t.Fatal("did not resume after a full observed idle period")
+	}
+	for _, st := range h.all() {
+		if st.State == StateDegraded {
+			t.Fatalf("a brief failure was reported as a problem: %+v", st)
+		}
+	}
+}
+
+// TestRepeatedMonitorFailuresAreReported checks the retry times: 2, 5 and
+// 15 s, then every minute, and that the third failure in a row is reported.
+func TestRepeatedMonitorFailuresAreReported(t *testing.T) {
+	var opened []time.Time
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
+		d.monitor = func(context.Context) (inputMonitor, error) {
+			opened = append(opened, m.clk.Now())
+			if len(opened) > 1 {
+				return nil, &Unavailable{Reason: "still gone", Hint: "look at the cable"}
+			}
+			return fakeMonitor{m.input}, nil
+		}
+	})
+	h.runFor(2 * time.Minute)
+	h.m.input.fail(errors.New("lost coverage"))
+	h.runFor(6 * time.Second)
+	if st := h.last(); st.State != StateWaitingIdle {
+		t.Fatalf("second failure: %+v", st)
+	}
+	h.runFor(3 * time.Minute)
+	if st := h.last(); st.State != StateDegraded || st.Hint != "look at the cable" {
+		t.Fatalf("lasting failure: %+v", st)
+	}
+	var gaps []time.Duration
+	for i := 2; i < len(opened); i++ {
+		gaps = append(gaps, opened[i].Sub(opened[i-1]))
+	}
+	if len(gaps) < 4 || gaps[0] < 5*time.Second || gaps[0] > 7*time.Second || gaps[1] < 15*time.Second || gaps[1] > 17*time.Second ||
+		gaps[2] < reprobeInterval || gaps[3] < reprobeInterval {
+		t.Fatalf("waits between attempts = %v", gaps)
+	}
+}
+
+// deafMonitor is an observer that stopped without reporting it.
+type deafMonitor struct{ fakeMonitor }
+
+func (d deafMonitor) Check(context.Context) error {
+	d.fail(errors.New("no answer"))
+	return d.Snapshot().Err
+}
+
+func TestNoBurstWhenTheObserverDoesNotAnswer(t *testing.T) {
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
+		d.monitor = func(context.Context) (inputMonitor, error) {
+			m.input = newInputState(m.clk.Now)
+			return deafMonitor{fakeMonitor{m.input}}, nil
+		}
+	})
+	h.runFor(30 * time.Minute)
+	if h.m.burstCount() != 0 {
+		t.Fatal("burst without a working observer")
+	}
+}
+
+func TestLockedScreenHidesMonitorFailures(t *testing.T) {
+	opened := 0
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
+		d.monitor = func(context.Context) (inputMonitor, error) {
+			opened++
+			m.input = newInputState(m.clk.Now)
+			return fakeMonitor{m.input}, nil
+		}
+	})
+	h.runFor(time.Minute)
+	h.m.set(func(m *machine) { m.locked = true })
+	h.m.input.fail(errors.New("the lock screen took over"))
+	h.runFor(10 * time.Minute)
+	if st := h.last(); st.State != StatePausedLocked || opened != 1 {
+		t.Fatalf("while locked: opened=%d status=%+v", opened, st)
+	}
+	h.m.set(func(m *machine) { m.locked = false })
+	h.runFor(3 * time.Second)
+	if st := h.last(); st.State != StateWaitingIdle || opened != 2 {
+		t.Fatalf("after unlocking: opened=%d status=%+v", opened, st)
+	}
+}
+
+// countingLock counts how often the lock state is read.
+type countingLock struct{ n *atomic.Int32 }
+
+func (l countingLock) Locked() (bool, error) { l.n.Add(1); return false, nil }
+
+// TestInputWhileWaitingCostsNothing runs the real loop: input while the user
+// works must not start an evaluation each time.
+func TestInputWhileWaitingCostsNothing(t *testing.T) {
+	var locks atomic.Int32
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) { d.lock = countingLock{&locks} })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.c.run(ctx) }()
+	for deadline := time.Now().Add(5 * time.Second); locks.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the controller did not start")
+		}
+	}
+	for range 200 {
+		h.m.userInput()
+		time.Sleep(100 * time.Microsecond)
+	}
+	cancel()
+	<-done
+	if n := locks.Load(); n > 2 {
+		t.Fatalf("200 events caused %d evaluations", n)
+	}
+}
+
+type unpreparedInjector struct {
+	fakeInjector
+	name string
+}
+
+func (i unpreparedInjector) Name() string { return i.name }
+func (i unpreparedInjector) Prepare(context.Context) error {
+	return errors.New(i.name + " cannot start")
+}
+
+func TestMethodThatCannotStartIsSkipped(t *testing.T) {
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
+		methods := []Injector{unpreparedInjector{fakeInjector{m}, "one"}, unpreparedInjector{fakeInjector{m}, "two"}, namedInjector{fakeInjector{m}, "three", new(bool), new(int)}}
+		d.open = func() (Injector, error) { return methods[0], nil }
+		d.next = func(skip func(string) bool) (Injector, error) {
+			for _, inj := range methods {
+				if !skip(inj.Name()) {
+					return inj, nil
+				}
+			}
+			return nil, errors.New("none left")
+		}
+	})
+	h.runFor(10 * time.Minute) // also past several rechecks of the first two
+	if st := h.last(); st.Method != "three" || st.State != StateSimulating || h.m.burstCount() < 3 {
+		t.Fatalf("status = %+v after %d bursts", st, h.m.burstCount())
+	}
+}
+
+func TestOnlyMethodThatCannotStartIsExplained(t *testing.T) {
+	h := newHarness(t, testCfg, func(m *machine, d *controllerDeps) {
+		d.open = func() (Injector, error) { return unpreparedInjector{fakeInjector{m}, "one"}, nil }
+		d.next = func(func(string) bool) (Injector, error) { return nil, errors.New("none left") }
+	})
+	h.runFor(time.Second)
+	if st := h.last(); st.State != StateDegraded || st.Reason != "one cannot start" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestHeldKeyIsExplained(t *testing.T) {
+	h := newHarness(t, testCfg, nil)
+	h.m.input.input(42, true)
+	h.runFor(testCfg.IdleThreshold + 5*time.Second)
+	if st := h.last(); st.State != StateWaitingIdle || st.Reason != heldReason {
+		t.Fatalf("status = %+v", st)
 	}
 }
 
@@ -270,11 +430,11 @@ func TestStartupFailureDoesNotSeedRecoveryFromStaleIdle(t *testing.T) {
 			return fakeMonitor{m.input}, nil
 		}
 	})
-	h.runFor(123 * time.Second)
+	h.runFor(testCfg.IdleThreshold + time.Second) // 2 s of it before the retry
 	if h.m.burstCount() != 0 || attempts != 2 {
 		t.Fatalf("recovery reused old idle: bursts=%d attempts=%d", h.m.burstCount(), attempts)
 	}
-	h.runFor(time.Minute)
+	h.runFor(5 * time.Second)
 	if h.m.burstCount() != 1 {
 		t.Fatal("did not resume after fresh observed idle")
 	}
