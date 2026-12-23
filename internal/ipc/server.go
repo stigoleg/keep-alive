@@ -350,6 +350,18 @@ func (s *Server) streams(conn net.Conn) bool {
 	return true
 }
 
+// allowWrite sets how long the next write to a streaming conn may take: less
+// once the server closes. shutdown does the same for a write that has begun.
+func (s *Server) allowWrite(conn net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := writeTimeout
+	if s.closing {
+		d = drainTimeout
+	}
+	conn.SetWriteDeadline(time.Now().Add(d))
+}
+
 func (s *Server) untrack(conn net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,7 +501,7 @@ func (s *Server) stream(conn net.Conn, c Controller) {
 			if !ok {
 				return
 			}
-			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+			s.allowWrite(conn)
 			if send(ev) != nil {
 				return
 			}
@@ -498,7 +510,7 @@ func (s *Server) stream(conn net.Conn, c Controller) {
 		case <-s.done:
 			// The server closes as soon as the session has ended; what is
 			// still waiting says how it ended.
-			conn.SetWriteDeadline(time.Now().Add(drainTimeout))
+			s.allowWrite(conn)
 			for {
 				select {
 				case ev, ok := <-events:
