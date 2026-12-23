@@ -1,15 +1,17 @@
 // Package config resolves keepalive settings from defaults, the config file,
-// KEEPALIVE_* environment variables and command-line flags, in increasing
-// order of precedence.
+// one of its profiles, KEEPALIVE_* environment variables and command-line
+// flags, in increasing order of precedence.
 package config
 
 import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -51,8 +53,21 @@ type Source string
 const (
 	SourceDefault Source = "default"
 	SourceFile    Source = "file"
+	SourceProfile Source = "profile"
 	SourceEnv     Source = "env"
 	SourceFlag    Source = "flag"
+)
+
+// InFile reports whether the value was written in the config file, in a
+// profile or outside one.
+func (s Source) InFile() bool { return s == SourceFile || s == SourceProfile }
+
+const (
+	// ProfileFlag and ProfileEnv choose a profile.
+	ProfileFlag = "profile"
+	ProfileEnv  = "KEEPALIVE_PROFILE"
+	// profilesKey is the table that holds the profiles: [profiles.NAME].
+	profilesKey = "profiles"
 )
 
 // NotifyDefault describes what an unset notify means; the CLI decides it
@@ -80,6 +95,8 @@ type Resolved struct {
 	Sources   map[string]Source
 	Path      string // config file consulted ("" when none)
 	FileFound bool
+	Profile   string   // the profile in use ("" when none)
+	Profiles  []string // the profiles in the file, sorted
 }
 
 // Options controls Resolve.
@@ -92,6 +109,8 @@ type Options struct {
 	Env func(string) (string, bool)
 	// Flags supplies the flag layer: only flags whose Changed is true apply.
 	Flags *pflag.FlagSet
+	// NoProfile ignores the chosen profile.
+	NoProfile bool
 }
 
 // Error is a configuration error; the CLI reports it as a usage error.
@@ -103,19 +122,24 @@ type Error struct {
 func (e *Error) Error() string { return e.Source + ": " + e.Err.Error() }
 func (e *Error) Unwrap() error { return e.Err }
 
-// Resolve layers defaults, file, env and flags.
+// Resolve layers defaults, file, profile, env and flags.
 func Resolve(o Options) (Resolved, error) {
 	r := Resolved{Config: Defaults(), Sources: map[string]Source{}, Path: o.Path}
 	for _, k := range Keys {
 		r.Sources[k] = SourceDefault
 	}
 
+	lookup := o.Env
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	var profiles map[string]map[string]string
 	if o.Path != "" {
 		data, err := os.ReadFile(o.Path)
 		switch {
 		case err == nil:
 			r.FileFound = true
-			if err := r.applyFile(data); err != nil {
+			if profiles, err = r.applyFile(data); err != nil {
 				return r, &Error{Source: "config file " + o.Path, Err: err}
 			}
 		case errors.Is(err, fs.ErrNotExist) && !o.PathExplicit:
@@ -124,10 +148,18 @@ func Resolve(o Options) (Resolved, error) {
 		}
 	}
 
-	lookup := o.Env
-	if lookup == nil {
-		lookup = os.LookupEnv
+	if name, from := chosenProfile(o, lookup); name != "" && !o.NoProfile {
+		p, ok := profiles[name]
+		if !ok {
+			return r, &Error{Source: from, Err: r.noProfile(name)}
+		}
+		for k, raw := range p { // checked by applyFile
+			_ = setProfileKey(&r.Config, k, raw)
+			r.Sources[k] = SourceProfile
+		}
+		r.Profile = name
 	}
+
 	for _, k := range Keys {
 		raw, ok := lookup(EnvName(k))
 		if !ok || strings.TrimSpace(raw) == "" {
@@ -154,28 +186,109 @@ func Resolve(o Options) (Resolved, error) {
 	return r, nil
 }
 
-// applyFile decodes TOML and applies every key, rejecting unknown keys and
-// values of the wrong type.
-func (r *Resolved) applyFile(data []byte) error {
+// chosenProfile is the profile named by the flag or the environment, and
+// which of them names it. An empty --profile turns the variable off.
+func chosenProfile(o Options, lookup func(string) (string, bool)) (name, from string) {
+	if o.Flags != nil {
+		if f := o.Flags.Lookup(ProfileFlag); f != nil && f.Changed {
+			return strings.TrimSpace(f.Value.String()), "--" + ProfileFlag
+		}
+	}
+	name, _ = lookup(ProfileEnv)
+	return strings.TrimSpace(name), ProfileEnv
+}
+
+// noProfile explains that the file has no profile called name.
+func (r *Resolved) noProfile(name string) error {
+	switch {
+	case !r.FileFound:
+		return fmt.Errorf("no profile %q: there is no config file (%s)", name, r.Path)
+	case len(r.Profiles) == 0:
+		return fmt.Errorf("no profile %q: %s has no [%s.%s] table", name, r.Path, profilesKey, name)
+	}
+	return fmt.Errorf("no profile %q (profiles in %s: %s)", name, r.Path, strings.Join(r.Profiles, ", "))
+}
+
+// applyFile decodes TOML and applies every key outside the profiles,
+// rejecting unknown keys and values of the wrong type. It returns the
+// profiles, checked the same way, as raw values.
+func (r *Resolved) applyFile(data []byte) (map[string]map[string]string, error) {
 	var doc map[string]any
 	if err := toml.Unmarshal(data, &doc); err != nil {
-		return err
+		return nil, err
 	}
-	for k, v := range doc {
-		kind, ok := keyKinds[k]
+	profiles := map[string]map[string]string{}
+	if v, ok := doc[profilesKey]; ok {
+		delete(doc, profilesKey)
+		tables, ok := v.(map[string]any)
 		if !ok {
-			return fmt.Errorf("unknown key %q (valid keys: %s)", k, strings.Join(Keys, ", "))
+			return nil, fmt.Errorf("%s: want tables such as [%s.work]", profilesKey, profilesKey)
 		}
-		raw, err := fileValue(kind, v)
-		if err != nil {
-			return fmt.Errorf("%s: %w", k, err)
+		for name, v := range tables {
+			table, ok := v.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("%s.%s: want a table: [%s.NAME] with settings below it", profilesKey, name, profilesKey)
+			}
+			scratch := r.Config
+			raw, err := rawValues(table, func(k, raw string) error { return setProfileKey(&scratch, k, raw) })
+			if err != nil {
+				return nil, fmt.Errorf("profile %s: %w", name, err)
+			}
+			profiles[name] = raw
 		}
-		if err := setKey(&r.Config, k, raw); err != nil {
-			return fmt.Errorf("%s: %w", k, err)
-		}
+		r.Profiles = slices.Sorted(maps.Keys(profiles))
+	}
+	raw, err := rawValues(doc, func(k, raw string) error { return setKey(&r.Config, k, raw) })
+	for k := range raw {
 		r.Sources[k] = SourceFile
 	}
-	return nil
+	return profiles, err
+}
+
+// rawValues passes every key of a table to set, as the string setKey parses.
+func rawValues(table map[string]any, set func(k, raw string) error) (map[string]string, error) {
+	values := map[string]string{}
+	for k, v := range table {
+		kind, ok := keyKinds[k]
+		if !ok {
+			return nil, fmt.Errorf("unknown key %q (valid keys: %s)", k, strings.Join(Keys, ", "))
+		}
+		raw, err := fileValue(kind, v)
+		if err == nil {
+			err = set(k, raw)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", k, err)
+		}
+		values[k] = raw
+	}
+	return values, nil
+}
+
+// setProfileKey is setKey for a profile, where 0 or "" turns off a limit
+// that the file sets outside the profiles.
+func setProfileKey(c *Config, k, raw string) error {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "0" {
+		switch k {
+		case "duration":
+			c.Duration = 0
+			return nil
+		case "battery":
+			c.Battery = 0
+			return nil
+		case "schedule":
+			c.Schedule = ""
+			return nil
+		}
+	}
+	return setKey(c, k, raw)
+}
+
+// ProfileNames lists the profiles in the config file at path, for shell
+// completion; a file that cannot be read has none.
+func ProfileNames(path string) []string {
+	r, _ := Resolve(Options{Path: path, NoProfile: true, Env: func(string) (string, bool) { return "", false }})
+	return r.Profiles
 }
 
 type kind int

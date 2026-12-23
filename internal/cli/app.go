@@ -253,7 +253,8 @@ type sessionFlags struct {
 
 // addSessionFlags defines the session flags shared by the root command,
 // `run`, `service install` and `config show`.
-func addSessionFlags(fs *pflag.FlagSet, f *sessionFlags) {
+func (a *App) addSessionFlags(cmd *cobra.Command, f *sessionFlags) {
+	fs := cmd.Flags()
 	def := config.Defaults()
 	fs.VarP(&f.duration, "duration", "d", `keep awake for this long: minutes ("150") or a duration ("2h30m"); at least 1m`)
 	fs.StringVarP(&f.clock, "clock", "c", "", `keep awake until this time of day ("17:00", "5:00PM"); alias --until`)
@@ -262,7 +263,15 @@ func addSessionFlags(fs *pflag.FlagSet, f *sessionFlags) {
 	fs.IntSliceVar(&f.pids, "pid", nil, "keep awake until these processes exit (repeatable)")
 	fs.StringVar(&f.while, "while", "", `keep awake while a process with this name runs, e.g. "zoom"`)
 	fs.Bool("keep-display", def.KeepDisplay, "keep the display on too (false keeps only the system awake)")
-	setGroup(fs, groupSession, "duration", "clock", "battery", "schedule", "pid", "while", "keep-display")
+	fs.String(config.ProfileFlag, "", `use the settings of this profile in the config file, e.g. "work"`)
+	setGroup(fs, groupSession, "duration", "clock", "battery", "schedule", "pid", "while", "keep-display", config.ProfileFlag)
+	_ = cmd.RegisterFlagCompletionFunc(config.ProfileFlag, func(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+		path, _, err := a.configPath(cmd)
+		if err != nil {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return config.ProfileNames(path), cobra.ShellCompDirectiveNoFileComp
+	})
 
 	fs.BoolP("active", "a", false, "simulate activity, so Teams and Slack keep showing you as active")
 	fs.Duration("active-idle", def.ActiveIdle, "idle time before activity is simulated (at least 10s)")
@@ -302,6 +311,10 @@ func (a *App) resolveConfig(cmd *cobra.Command) (config.Resolved, error) {
 	res, err := config.Resolve(config.Options{Path: path, PathExplicit: explicit, Env: a.LookupEnv, Flags: cmd.Flags()})
 	if err != nil {
 		hint := "check the value, or run 'keepalive config show'"
+		var ce *config.Error
+		if errors.As(err, &ce) && (ce.Source == config.ProfileEnv || ce.Source == "--"+config.ProfileFlag) {
+			hint = `add a [profiles.NAME] table to the config file; "keepalive config init" writes an example`
+		}
 		if strings.Contains(err.Error(), "schedule") || strings.Contains(err.Error(), "window") {
 			hint = `example: --schedule "Mon-Fri 08:00-16:00" (days Mon-Sun, weekdays, weekends or daily; 24-hour times)`
 		}
@@ -431,7 +444,7 @@ func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, e
 	if origin == ipc.OriginService && res.Sources["log"] == config.SourceDefault {
 		p.Logging.Enabled, p.Logging.Debug = true, false // a service always keeps an info log
 	}
-	if origin == ipc.OriginService && res.Sources["log_file"] == config.SourceFile && res.Path != "" &&
+	if origin == ipc.OriginService && res.Sources["log_file"].InFile() && res.Path != "" &&
 		p.Logging.Path != "" && !filepath.IsAbs(p.Logging.Path) {
 		// A service has no meaningful working directory.
 		p.Logging.Path = filepath.Join(filepath.Dir(res.Path), p.Logging.Path)
@@ -450,10 +463,10 @@ func (a *App) resolveForRun(cmd *cobra.Command, cause error) (config.Resolved, [
 		return config.Resolved{}, nil, cause
 	}
 	noEnv := func(string) (string, bool) { return "", false }
-	res, err := config.Resolve(config.Options{Env: a.LookupEnv, Flags: cmd.Flags()})
+	res, err := config.Resolve(config.Options{Env: a.LookupEnv, Flags: cmd.Flags(), NoProfile: true})
 	ignored := "the config file is ignored"
 	if err != nil {
-		res, err = config.Resolve(config.Options{Env: noEnv, Flags: cmd.Flags()})
+		res, err = config.Resolve(config.Options{Env: noEnv, Flags: cmd.Flags(), NoProfile: true})
 		ignored = "the config file and KEEPALIVE_* variables are ignored"
 	}
 	if err != nil {

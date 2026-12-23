@@ -904,3 +904,36 @@ func TestRunAlwaysRunsTheCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileFlag(t *testing.T) {
+	const file = "active = false\n[profiles.work]\nactive = true\nschedule = \"mon-fri 09:00-17:00\"\n"
+	app := func() *testApp {
+		ta := newTestApp(t)
+		if err := os.WriteFile(ta.configPath, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return ta
+	}
+	ta := app()
+	if code := ta.run("--profile", "work"); code != ExitOK || !ta.plan.Session.Active || ta.plan.Session.Schedule == nil {
+		t.Fatalf("exit %d: %s", code, ta.stderr)
+	}
+	ta = app()
+	if code := ta.run("run", "--profile", "work", "--", "make"); code != ExitOK || !ta.plan.Session.Active || ta.plan.Session.Schedule != nil {
+		t.Fatalf("run: exit %d: %s", code, ta.stderr) // work hours are no limit for a command
+	}
+	ta = app()
+	if code := ta.run("config", "show", "--profile", "work"); code != ExitOK || !strings.Contains(ta.stdout.String(), "# Profile in use: work") {
+		t.Fatalf("config show: exit %d: %s", code, ta.stdout)
+	}
+	for _, args := range [][]string{{"--profile", "home"}, {"run", "--profile", "home", "--", "make"}} {
+		ta = app()
+		if code := ta.run(args...); code != ExitUsage || !strings.Contains(ta.stderr.String(), "hint: add a [profiles.NAME] table") {
+			t.Fatalf("%v: exit %d: %s", args, code, ta.stderr)
+		}
+	}
+	ta = app()
+	if code := ta.run("__complete", "--profile", ""); code != ExitOK || !strings.HasPrefix(ta.stdout.String(), "work\n") {
+		t.Fatalf("completion: exit %d: %q", code, ta.stdout)
+	}
+}

@@ -533,3 +533,16 @@ func TestServiceSurvivesAFailedBatteryRead(t *testing.T) {
 		t.Fatalf("install: exit %d", code)
 	}
 }
+
+func TestServiceInstallWithAProfile(t *testing.T) {
+	ta, m := newServiceApp(t)
+	if err := writeConfig(ta, "[profiles.work]\nactive = true\n"); err != nil {
+		t.Fatal(err)
+	}
+	if code := ta.run("service", "install", "--profile", "home"); code != ExitUsage || m.installed != nil {
+		t.Fatalf("unknown profile: exit %d: %s", code, ta.stderr)
+	}
+	if code := ta.run("service", "install", "--profile", "work"); code != ExitOK || !slices.Contains(m.installed.Args, "--profile=work") {
+		t.Fatalf("exit %d: %s", code, ta.stderr)
+	}
+}

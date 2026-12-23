@@ -80,7 +80,7 @@ started elsewhere runs: on a terminal install offers to stop it, and
 			if err != nil {
 				return err
 			}
-			if p.Config.Sources["duration"] == config.SourceFile {
+			if p.Config.Sources["duration"].InFile() {
 				// The service does not inherit this shell's environment, so
 				// only the file's duration matters.
 				fmt.Fprintf(a.Stderr, "keepalive: warning: %s\n", ignoredDurationWarning(config.SourceFile))
@@ -118,7 +118,7 @@ started elsewhere runs: on a terminal install offers to stop it, and
 			return nil
 		},
 	}
-	addSessionFlags(cmd.Flags(), &sf)
+	a.addSessionFlags(cmd, &sf)
 	cmd.Flags().BoolVar(&replace, "replace", false, "stop a keepalive that is already running, so the service can start now")
 	return cmd
 }

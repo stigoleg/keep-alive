@@ -105,7 +105,7 @@ func (a *App) Command() *cobra.Command {
 	root.SetVersionTemplate("keepalive {{.Version}}\n")
 	root.SetFlagErrorFunc(flagError)
 	root.SetUsageTemplate(usageTemplate)
-	addSessionFlags(root.Flags(), &sf)
+	a.addSessionFlags(root, &sf)
 	root.Flags().BoolVar(&sf.replace, "replace", false, "stop a keepalive that is already running and take over")
 	setGroup(root.Flags(), groupSession, "replace")
 	root.Flags().String("origin", "", "who started keepalive: terminal or service (set by the login service)")
@@ -254,7 +254,7 @@ running, and the command runs even when the machine cannot be kept awake.`,
 			return a.runChild(cmd.Context(), p, args)
 		},
 	}
-	addSessionFlags(cmd.Flags(), &sf)
+	a.addSessionFlags(cmd, &sf)
 	// run is always headless; --plain is accepted but means nothing here.
 	_ = cmd.Flags().MarkHidden("plain")
 	cmd.Flags().Lookup("json").Usage = "print NDJSON events instead of human lines"
@@ -268,8 +268,13 @@ func (a *App) configCommand() *cobra.Command {
 		Long: `Manage the keepalive config file, where you keep the settings you always want
 (for example active = true or a work-hours schedule).
 
-Precedence: flag > KEEPALIVE_* environment variable > config file > default.
-Keys are the long flag names in snake_case (active_idle for --active-idle).`,
+Precedence: flag > KEEPALIVE_* environment variable > profile > config file >
+default. Keys are the long flag names in snake_case (active_idle for
+--active-idle).
+
+A profile is a named set of settings, a [profiles.work] table in the file. Use
+it with --profile work (or KEEPALIVE_PROFILE=work); it changes only the
+settings it names.`,
 		Example: `  keepalive config init
   keepalive config show
   keepalive config path`,
@@ -327,9 +332,9 @@ one is then kept next to it, with ".bak" added to its name.`,
 		Use:   "show [flags]",
 		Short: "Print the effective configuration and where each value comes from",
 		Long: `Print the effective configuration as TOML. Each value is annotated with
-its source: default, file, env or flag. Session flags may be given to see how
-they combine with the environment and the file.`,
-		Example: "  keepalive config show\n  keepalive config show -a --schedule \"Mon-Fri 08:00-16:00\"",
+its source: default, file, profile, env or flag. Session flags may be given to
+see how they combine with the environment, a profile and the file.`,
+		Example: "  keepalive config show\n  keepalive config show --profile work\n  keepalive config show -a --schedule \"Mon-Fri 08:00-16:00\"",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			res, err := a.resolveConfig(c)
@@ -340,7 +345,7 @@ they combine with the environment and the file.`,
 			return nil
 		},
 	}
-	addSessionFlags(show.Flags(), &sf)
+	a.addSessionFlags(show, &sf)
 
 	cmd.AddCommand(path, initCmd, show)
 	return cmd
