@@ -540,10 +540,32 @@ func (m Model) hero(c *canvas, s session.Snapshot, now time.Time) {
 }
 
 // rows are the dashboard's labelled rows; rows that do not apply are left
-// out.
+// out. A wide terminal shows what keepalive does beside what limits it, with
+// the callouts across both.
 func (m Model) rows(c *canvas, s session.Snapshot, now time.Time) {
+	explain := func(problems ...*calloutText) {
+		for _, p := range problems {
+			if p != nil {
+				c.callout(m.st.Problem, *p)
+			}
+		}
+	}
+	if c.wide() && (s.Schedule != "" || s.Battery.Threshold > 0 || s.Watching != "") {
+		var act, hold *calloutText
+		c.columns((c.width-columnGap)/2,
+			func(l *canvas) { act, hold = m.activityRow(l, s, now), m.holdingRow(l, s) },
+			func(r *canvas) { m.limitRows(r, s, now) })
+		explain(act, hold)
+		return
+	}
+	explain(m.activityRow(c, s, now))
+	m.limitRows(c, s, now)
+	explain(m.holdingRow(c, s))
+}
+
+// limitRows are the rows of what pauses or ends the session.
+func (m Model) limitRows(c *canvas, s session.Snapshot, now time.Time) {
 	st := m.st
-	m.activityRow(c, s, now)
 	if s.Schedule != "" {
 		right := ""
 		switch {
@@ -561,6 +583,11 @@ func (m Model) rows(c *canvas, s session.Snapshot, now time.Time) {
 	if s.Watching != "" {
 		c.labelRow("Watching", st.text(s.Watching), "")
 	}
+}
+
+// holdingRow is the HOLDING row; it returns the callout for a lost hold.
+func (m Model) holdingRow(c *canvas, s session.Snapshot) *calloutText {
+	st := m.st
 	switch {
 	case !s.InWindow:
 		if c.level < fitNoHolding {
@@ -572,21 +599,23 @@ func (m Model) rows(c *canvas, s session.Snapshot, now time.Time) {
 		}
 	case s.PowerHold == "": // a problem: never left out
 		c.labelRow("Holding", st.Problem.Bold(true).Render(st.g.problem+" lost"), "")
-		c.callout(st.Problem, calloutText{
+		return &calloutText{
 			text: "The sleep prevention was lost, so this computer may sleep.",
 			fix:  `if it keeps happening, run "keepalive doctor"`,
 			note: "keepalive retries on its own, every 30 s at most",
-		})
+		}
 	default:
 		if c.level < fitNoHolding {
 			c.labelRow("Holding", st.Muted.Render(holdWhat(s)+" awake"), "")
 		}
 	}
+	return nil
 }
 
 // activityRow is the ACTIVITY row: the state, the sparkline of recent
-// bursts and when the last one was; a callout explains a problem.
-func (m Model) activityRow(c *canvas, s session.Snapshot, now time.Time) {
+// bursts and when the last one was. It returns the callout that explains a
+// problem.
+func (m Model) activityRow(c *canvas, s session.Snapshot, now time.Time) *calloutText {
 	st, a := m.st, s.Activity
 	t := st.text
 	var (
@@ -646,28 +675,37 @@ func (m Model) activityRow(c *canvas, s session.Snapshot, now time.Time) {
 		ago = st.Muted.Render(span(now.Sub(a.LastBurst)) + " ago")
 	}
 
-	if spark && c.level < fitNoSparkline {
+	bursts := func(n int) string { return st.sparkline(m.dash.bursts.counts(now, n)) }
+	switch {
+	case spark && c.level < fitNoSparkline && c.column:
+		// In a column the sparkline has a line of its own.
+		if !c.fits(state, ago) {
+			ago = ""
+		}
+		c.labelRow("Activity", state, ago)
+		c.add(strings.Repeat(" ", labelWidth) + bursts(min(c.width-labelWidth, maxSparkBuckets)))
+	case spark && c.level < fitNoSparkline:
 		// The sparkline shares the line with a short state, at a fixed
 		// column; a longer one (or one that changes width, like the idle
 		// time) gets it on the next line, so it never jumps.
-		line := st.sparkline(m.dash.bursts.counts(now))
+		// It grows with a terminal wider than canvasWidth.
+		n := min(sparkBuckets+max(c.total-canvasWidth, 0), maxSparkBuckets)
+		line := bursts(n)
 		sw := lipgloss.Width(state)
 		col := 15 // three spaces after "◉ simulating", or two when narrow
-		if labelWidth+col+sparkBuckets+gapFor(ago)+lipgloss.Width(ago) > c.width {
+		if labelWidth+col+n+gapFor(ago)+lipgloss.Width(ago) > c.width {
 			col = 14
 		}
-		if sw <= col-2 && labelWidth+col+sparkBuckets+gapFor(ago)+lipgloss.Width(ago) <= c.width {
+		if sw <= col-2 && labelWidth+col+n+gapFor(ago)+lipgloss.Width(ago) <= c.width {
 			c.spread(st.label("Activity", labelWidth)+state+strings.Repeat(" ", col-sw)+line, ago)
 		} else {
 			c.labelRow("Activity", state, "")
 			c.spread(strings.Repeat(" ", labelWidth)+line, ago)
 		}
-	} else {
+	default:
 		c.labelRow("Activity", state, ago)
 	}
-	if fix != nil {
-		c.callout(st.Problem, *fix)
-	}
+	return fix
 }
 
 // batteryRow is the BATTERY row: a meter of the charge, coloured by how

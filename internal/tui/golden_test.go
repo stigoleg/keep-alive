@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
@@ -17,8 +18,9 @@ import (
 var update = flag.Bool("update", false, "rewrite golden files")
 
 // goldenWidths are the terminal widths every fixture is checked at: the
-// target, the narrowest with a frame, and the narrowest supported.
-var goldenWidths = []int{64, 48, 40}
+// base layout, the narrowest with a frame, the narrowest supported, a wider
+// single column, and the widest (two columns).
+var goldenWidths = []int{64, 48, 40, 80, 100}
 
 // goldenHeight is tall enough for every screen.
 const goldenHeight = 30
@@ -148,33 +150,56 @@ func TestShortTerminalDropOrder(t *testing.T) {
 }
 
 // TestFixturesFitEveryWidth draws every fixture in every look at every
-// width from 30 to 100 columns: no line may be wider than the terminal.
+// width from 30 to 140 columns: no line may be wider than the terminal, and
+// no screen wider than maxCanvasWidth.
 func TestFixturesFitEveryWidth(t *testing.T) {
-	looks := []struct {
-		r    *lipgloss.Renderer
-		look Look
-	}{
-		{nil, Look{}},
-		{forced(termenv.TrueColor, true), Look{}},
-		{forced(termenv.ANSI, false), Look{NoColor: true}},
-		{nil, Look{ASCII: true}},
-	}
 	for _, f := range Fixtures() {
-		for _, l := range looks {
-			for w := 30; w <= 100; w++ {
-				for i, line := range strings.Split(f.Build(w, goldenHeight, l.r, l.look).View(), "\n") {
-					if lipgloss.Width(line) > w {
-						t.Fatalf("%s at %d (%+v): line %d is %d wide: %q", f.Name, w, l.look, i+1, lipgloss.Width(line), line)
+		t.Run(f.Name, func(t *testing.T) {
+			t.Parallel()
+			looks := []struct {
+				r    *lipgloss.Renderer
+				look Look
+			}{
+				{nil, Look{}},
+				{forced(termenv.TrueColor, true), Look{}},
+				{forced(termenv.ANSI, false), Look{NoColor: true}},
+				{nil, Look{ASCII: true}},
+			}
+			for _, l := range looks {
+				for w := 30; w <= 140; w++ {
+					for i, line := range strings.Split(f.Build(w, goldenHeight, l.r, l.look).View(), "\n") {
+						if lipgloss.Width(line) > min(w, maxCanvasWidth) {
+							t.Fatalf("at %d (%+v): line %d is %d wide: %q", w, l.look, i+1, lipgloss.Width(line), line)
+						}
 					}
 				}
 			}
+		})
+	}
+}
+
+// TestWideScreensAreShorter checks that two columns save height, and that a
+// resize switches between the layouts.
+func TestWideScreensAreShorter(t *testing.T) {
+	lines := func(v string) int { return strings.Count(v, "\n") + 1 }
+	for _, name := range []string{"home", "home_warning", "dash_simulating"} {
+		m := fixtureNamed(t, name).Build(twoColumnWidth-1, goldenHeight, nil, Look{})
+		one := m.View()
+		tm, _ := m.Update(tea.WindowSizeMsg{Width: twoColumnWidth, Height: goldenHeight})
+		two := tm.(Model).View()
+		if lines(two) >= lines(one) {
+			t.Errorf("%s: %d lines in two columns, %d in one:\n%s", name, lines(two), lines(one), two)
+		}
+		tm, _ = tm.Update(tea.WindowSizeMsg{Width: twoColumnWidth - 1, Height: goldenHeight})
+		if back := tm.(Model).View(); back != one {
+			t.Errorf("%s: resizing back changed the screen:\n%s", name, back)
 		}
 	}
 }
 
 // TestFootersFit checks the key footer of every screen at the golden
 // widths, in colour and without: never wider than the terminal, and on one
-// line at the full 64 columns.
+// line from 64 columns on.
 func TestFootersFit(t *testing.T) {
 	for _, f := range Fixtures() {
 		for _, r := range []*lipgloss.Renderer{nil, forced(termenv.TrueColor, true)} {
@@ -190,8 +215,8 @@ func TestFootersFit(t *testing.T) {
 				if footer == 0 {
 					t.Errorf("%s at %d: no footer", f.Name, w)
 				}
-				if w == 64 && footer > 1 {
-					t.Errorf("%s at 64: footer takes %d lines", f.Name, footer)
+				if w >= 64 && footer > 1 {
+					t.Errorf("%s at %d: footer takes %d lines", f.Name, w, footer)
 				}
 			}
 		}

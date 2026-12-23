@@ -50,7 +50,9 @@ func TestCanvasWidths(t *testing.T) {
 		total, width  int
 	}{
 		{0, true, true, 64, 60},
-		{100, true, true, 64, 60},
+		{65, true, true, 65, 61},
+		{100, true, true, 100, 96},
+		{240, true, true, 100, 96},
 		{64, true, true, 64, 60},
 		{48, true, true, 48, 44},
 		{47, true, false, 47, 45},

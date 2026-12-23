@@ -9,13 +9,16 @@ import (
 )
 
 // The sparkline shows the last sparkBuckets × sparkBucket of bursts, one
-// cell per bucket. Buckets follow the wall clock (:00 and :30), so the
-// cells move one step every 30 s rather than smearing.
+// cell per bucket, and up to maxSparkBuckets on a wide terminal. Buckets
+// follow the wall clock (:00 and :30), so the cells move one step every
+// 30 s rather than smearing.
 const (
-	sparkBuckets = 12
-	sparkBucket  = 30 * time.Second
-	// maxBursts bounds the history whatever the burst rate.
-	maxBursts = 64
+	sparkBuckets    = 12
+	maxSparkBuckets = 40
+	sparkBucket     = 30 * time.Second
+	// maxBursts bounds the history whatever the burst rate: six bursts per
+	// bucket, the most that the shortest interval gives.
+	maxBursts = 6 * maxSparkBuckets
 	// pulseEvery is how often the simulating mark changes colour.
 	pulseEvery = 800 * time.Millisecond
 )
@@ -46,9 +49,9 @@ func (b *burstLog) observe(t, now time.Time) {
 	b.prune(now)
 }
 
-// prune drops bursts older than the sparkline and keeps at most maxBursts.
+// prune drops bursts older than the longest sparkline and keeps at most maxBursts.
 func (b *burstLog) prune(now time.Time) {
-	oldest := windowStart(now)
+	oldest := windowStart(now, maxSparkBuckets)
 	i := 0
 	for i < len(b.times) && b.times[i].Before(oldest) {
 		i++
@@ -61,23 +64,24 @@ func (b *burstLog) prune(now time.Time) {
 	}
 }
 
-// windowStart is the start of the oldest bucket shown at now.
-func windowStart(now time.Time) time.Time {
-	return now.Truncate(sparkBucket).Add(-(sparkBuckets - 1) * sparkBucket)
+// windowStart is the start of the oldest of n buckets at now.
+func windowStart(now time.Time, n int) time.Time {
+	return now.Truncate(sparkBucket).Add(-time.Duration(n-1) * sparkBucket)
 }
 
-// counts returns the bursts per bucket at now, oldest first; the last
-// bucket is the current one. A burst ahead of now counts as now.
-func (b burstLog) counts(now time.Time) []int {
-	out := make([]int, sparkBuckets)
+// counts returns the bursts in each of the last n buckets at now, oldest
+// first; the last bucket is the current one. A burst ahead of now counts as
+// now.
+func (b burstLog) counts(now time.Time, n int) []int {
+	out := make([]int, n)
 	cur := now.Truncate(sparkBucket)
 	for _, t := range b.times {
 		k := 0
 		if t.Before(cur) {
 			k = int(cur.Sub(t.Truncate(sparkBucket)) / sparkBucket)
 		}
-		if k < sparkBuckets {
-			out[sparkBuckets-1-k]++
+		if k < n {
+			out[n-1-k]++
 		}
 	}
 	return out

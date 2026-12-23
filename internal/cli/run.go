@@ -195,6 +195,9 @@ func (a *App) runTUI(ctx context.Context, p *Plan, deps session.Deps) error {
 		tea.WithoutSignalHandler(),
 		tea.WithInput(a.Stdin),
 		tea.WithOutput(a.Stdout),
+		// The renderer wakes up at this rate for as long as the UI is open,
+		// also when nothing changes; the default is 60.
+		tea.WithFPS(15),
 	)
 	ctrl.mu.Lock()
 	ctrl.quit = prog.Quit

@@ -129,11 +129,32 @@ func (m Model) homeView() string {
 }
 
 func (m Model) homePage(level int) *canvas {
-	h, st := m.home, m.st
+	st := m.st
 	c := newCanvas(st, m.width, level, true)
 	c.header(st.Muted.Render(versionText(m.version)))
 	c.spacer()
+	if c.wide() {
+		c.columns(homeMenuWidth, m.homeMenu, m.homeOptions)
+	} else {
+		m.homeMenu(c)
+		c.spacer()
+		m.homeOptions(c)
+	}
+	for _, w := range m.homeWarnings() {
+		c.spacer()
+		c.callout(w.style(st), calloutText{mark: w.mark, text: w.Text, fix: w.Fix})
+	}
+	c.keyHints(keyHint{"↑↓", "move", ""}, keyHint{"⏎", "start", ""}, keyHint{"?", "help", ""}, keyHint{"q", "quit", ""})
+	return c
+}
 
+// homeMenuWidth is the menu's column on a wide terminal: the longest label
+// and common work hours ("Mon–Fri 08:00–16:00") fit.
+const homeMenuWidth = 41
+
+// homeMenu are the ways to keep the computer awake.
+func (m Model) homeMenu(c *canvas) {
+	h, st := m.home, m.st
 	c.add(st.label("Keep this computer awake", 0))
 	values := [modeCount]string{"", shortDurationOr(h.lastDuration), h.lastUntil, st.scheduleText(h.lastSchedule)}
 	labelW := 0
@@ -150,22 +171,31 @@ func (m Model) homePage(level int) *canvas {
 		}
 		c.spread("  "+st.text(label), st.Muted.Render(values[i]))
 	}
-	c.spacer()
+}
 
+// homeOptions are the toggles. Each description is the first of descs that
+// fits, or none.
+func (m Model) homeOptions(c *canvas) {
+	h, st := m.home, m.st
 	c.add(st.label("Options", 0))
 	battery := "Stop at battery"
 	if h.opts.battery > 0 {
 		battery = fmt.Sprintf("Stop at battery %d%%", h.opts.battery)
 	}
+	activity, shift := []string{"keeps Teams & Slack active"}, []string{"with activity only"}
+	if c.column {
+		activity, shift = append(activity, "for Teams & Slack", "Teams & Slack"), append(shift, "with activity")
+	}
 	opts := []struct {
-		on                 bool
-		label, desc, short string
-		key                string
+		on    bool
+		label string
+		descs []string
+		key   string
 	}{
-		{h.opts.active, "Simulate activity", "keeps Teams & Slack active", "", "a"},
-		{h.opts.display, "Keep display on", "", "", "d"},
-		{h.opts.battery > 0, battery, h.batteryText(), h.batteryShort(), "b"},
-		{h.opts.keys, "Tap Shift too", "with activity only", "", "k"},
+		{h.opts.active, "Simulate activity", activity, "a"},
+		{h.opts.display, "Keep display on", nil, "d"},
+		{h.opts.battery > 0, battery, []string{h.batteryText(), h.batteryShort()}, "b"},
+		{h.opts.keys, "Tap Shift too", shift, "k"},
 	}
 	optW := 0
 	for _, o := range opts {
@@ -179,22 +209,14 @@ func (m Model) homePage(level int) *canvas {
 			mark = st.OK.Render(st.g.on)
 		}
 		left := mark + " " + o.label
-		desc := o.desc
-		if lipgloss.Width(desc) > room {
-			desc = o.short
-		}
-		if desc != "" {
-			left += strings.Repeat(" ", optW-lipgloss.Width(left)) + st.Muted.Render(st.text(desc))
+		for _, desc := range o.descs {
+			if desc != "" && lipgloss.Width(desc) <= room {
+				left += strings.Repeat(" ", optW-lipgloss.Width(left)) + st.Muted.Render(st.text(desc))
+				break
+			}
 		}
 		c.spread(left, st.keycap(o.key))
 	}
-
-	for _, w := range m.homeWarnings() {
-		c.spacer()
-		c.callout(w.style(st), calloutText{mark: w.mark, text: w.Text, fix: w.Fix})
-	}
-	c.keyHints(keyHint{"↑↓", "move", ""}, keyHint{"⏎", "start", ""}, keyHint{"?", "help", ""}, keyHint{"q", "quit", ""})
-	return c
 }
 
 // batteryShort is batteryText for narrow terminals.

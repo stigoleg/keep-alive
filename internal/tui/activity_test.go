@@ -29,14 +29,14 @@ func TestBurstBucketsFollowTheClock(t *testing.T) {
 		b.observe(t0.Add(at), now)
 	}
 	want := []int{1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2}
-	if got := b.counts(now); fmt.Sprint(got) != fmt.Sprint(want) {
+	if got := b.counts(now, sparkBuckets); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("counts %v, want %v", got, want)
 	}
 	// 30 s later everything moves one bucket to the left, and the oldest
 	// falls out.
 	later := now.Add(sparkBucket)
 	want = []int{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 0}
-	if got := b.counts(later); fmt.Sprint(got) != fmt.Sprint(want) {
+	if got := b.counts(later, sparkBuckets); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("30 s later: counts %v, want %v", got, want)
 	}
 }
@@ -64,7 +64,7 @@ func TestBurstLogIsBounded(t *testing.T) {
 		t.Fatalf("%d bursts kept", len(b.times))
 	}
 	for _, at := range b.times {
-		if at.Before(windowStart(now)) {
+		if at.Before(windowStart(now, maxSparkBuckets)) {
 			t.Fatalf("kept %v, older than the sparkline", at)
 		}
 	}
@@ -74,8 +74,8 @@ func TestBurstLogIsBounded(t *testing.T) {
 		now = t0.Add(time.Duration(i) * time.Minute)
 		b.observe(now, now)
 	}
-	if len(b.times) != 6 {
-		t.Fatalf("%d bursts kept, want the last 6 minutes' 6", len(b.times))
+	if len(b.times) != 20 {
+		t.Fatalf("%d bursts kept, want the last 20 minutes' 20", len(b.times))
 	}
 }
 
@@ -84,18 +84,18 @@ func TestAttachedSparklineStartsEmpty(t *testing.T) {
 	snap.Activity = activity.Status{State: activity.StateSimulating, LastBurst: testNow.Add(-20 * time.Second)}
 	h, c := attachedHarness(t, snap, 64)
 	h.update(snapMsg{c: c, snap: snap})
-	if got := h.m.dash.bursts.counts(testNow); fmt.Sprint(got) != fmt.Sprint(make([]int, sparkBuckets)) {
+	if got := h.m.dash.bursts.counts(testNow, sparkBuckets); fmt.Sprint(got) != fmt.Sprint(make([]int, sparkBuckets)) {
 		t.Fatalf("a burst from before attaching shows: %v", got)
 	}
 	snap.Activity.LastBurst = testNow
 	h.update(snapMsg{c: c, snap: snap})
-	if got := h.m.dash.bursts.counts(testNow); got[sparkBuckets-1] != 1 {
+	if got := h.m.dash.bursts.counts(testNow, sparkBuckets); got[sparkBuckets-1] != 1 {
 		t.Fatalf("a burst after attaching is missing: %v", got)
 	}
 	// Events carry bursts too.
 	snap.Activity.LastBurst = testNow.Add(time.Second)
 	h.update(eventMsg{c: c, ok: true, ev: session.Event{Type: session.EventActivity, Snapshot: snap}})
-	if got := h.m.dash.bursts.counts(testNow.Add(time.Second)); got[sparkBuckets-1] != 2 {
+	if got := h.m.dash.bursts.counts(testNow.Add(time.Second), sparkBuckets); got[sparkBuckets-1] != 2 {
 		t.Fatalf("a burst from an event is missing: %v", got)
 	}
 }

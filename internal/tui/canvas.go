@@ -7,11 +7,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Screen widths: screens are drawn canvasWidth wide (or as wide as the
-// terminal when it is narrower); below frameMinWidth there is no frame.
+// Screen widths: screens follow the terminal's width up to maxCanvasWidth
+// (canvasWidth when it is unknown). From twoColumnWidth on, sections sit
+// side by side; below frameMinWidth there is no frame.
 const (
-	canvasWidth   = 64
-	frameMinWidth = 48
+	canvasWidth    = 64
+	maxCanvasWidth = 100
+	twoColumnWidth = 88
+	frameMinWidth  = 48
+	// columnGap is the space between two columns.
+	columnGap = 3
 )
 
 // canvas collects the lines of one screen. With a frame, the content sits
@@ -22,9 +27,10 @@ type canvas struct {
 	st     Styles
 	level  int
 	framed bool
-	total  int // the width of the whole screen
-	width  int // the content width
-	margin int // columns left of the content without a frame
+	total  int  // the width of the whole screen
+	width  int  // the content width
+	margin int  // columns left of the content without a frame
+	column bool // one of two columns (see columns)
 	lines  []string
 	keys   []string
 }
@@ -33,8 +39,8 @@ type canvas struct {
 // frame asks for the frame; a terminal narrower than frameMinWidth gets
 // none.
 func newCanvas(st Styles, termWidth, level int, frame bool) *canvas {
-	w := termWidth
-	if w <= 0 || w > canvasWidth {
+	w := min(termWidth, maxCanvasWidth)
+	if w <= 0 {
 		w = canvasWidth
 	}
 	c := &canvas{st: st, level: level, total: w}
@@ -55,6 +61,31 @@ func newCanvas(st Styles, termWidth, level int, frame bool) *canvas {
 func (c *canvas) add(lines ...string) {
 	for _, l := range lines {
 		c.lines = append(c.lines, ansi.Truncate(l, c.width, c.st.g.ellipsis))
+	}
+}
+
+// wide reports whether the screen has room for two columns.
+func (c *canvas) wide() bool { return c.framed && c.total >= twoColumnWidth }
+
+// columns draws left, leftWidth cells wide, beside right, which gets the
+// rest. Both draw on a canvas of their own, so everything that adapts to
+// the content width works in a column too.
+func (c *canvas) columns(leftWidth int, left, right func(*canvas)) {
+	draw := func(width int, fn func(*canvas)) []string {
+		col := &canvas{st: c.st, level: c.level, total: width, width: width, column: true}
+		fn(col)
+		return col.lines
+	}
+	l, r := draw(leftWidth, left), draw(c.width-leftWidth-columnGap, right)
+	for i := range max(len(l), len(r)) {
+		line := ""
+		if i < len(l) {
+			line = l[i]
+		}
+		if i < len(r) && r[i] != "" {
+			line += strings.Repeat(" ", leftWidth-lipgloss.Width(line)+columnGap) + r[i]
+		}
+		c.add(line)
 	}
 }
 
