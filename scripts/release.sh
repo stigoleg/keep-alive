@@ -110,6 +110,8 @@ echo "  Homebrew: Casks/keepalive.rb pushed to stigoleg/homebrew-tap"
 echo "            Casks/keepalive-app.rb pushed to stigoleg/homebrew-tap"
 echo "  Scoop:    keepalive.json pushed to stigoleg/scoop-bucket"
 echo
+echo "  Do not run the programs in dist/ yet: this Mac would remember them as not notarized."
+echo
 printf 'Publish? Type y to continue: '
 read -r answer || answer=
 [ "$answer" = y ] || die "aborted; nothing was published"

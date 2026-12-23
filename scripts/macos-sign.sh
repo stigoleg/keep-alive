@@ -89,6 +89,22 @@ log "notarized (submission $id)"
 # binary as "not an app"; "--type open" with the primary-signature context
 # assesses the signature itself, with the online ticket. The ticket can take
 # a moment to show up, so try a few times.
+#
+# A Mac that has seen the binary before its notarization, as when the release
+# preview was run (the same source gives the same code hash), remembers for
+# some minutes that there is no ticket. Then Apple's ticket service, which
+# Gatekeeper on every other Mac asks, decides.
+tickets=https://api.apple-cloudkit.com/database/1/com.apple.gk.ticket-delivery/production/public/records/lookup
+has_ticket() { # whether Apple has a ticket for every architecture of $bin
+	archs=$(lipo -archs "$bin") && [ -n "$archs" ] || return 1
+	for arch in $archs; do
+		hash=$(codesign --display --verbose=4 --architecture "$arch" "$bin" 2>&1 | sed -n 's/^CDHash=//p')
+		[ -n "$hash" ] || return 1
+		curl --silent --show-error --fail --max-time 20 --header 'Content-Type: application/json' \
+			--data "{\"records\":[{\"recordName\":\"2/2/$hash\"}]}" "$tickets" |
+			grep -q '"recordType" *: *"DeveloperIDTicket"' || return 1
+	done
+}
 if [ "$app" = 1 ]; then
 	xcrun stapler staple "$bin" >&2 || { sleep 15; xcrun stapler staple "$bin" >&2; }
 	set -- --type execute
@@ -101,6 +117,10 @@ while :; do
 	printf '%s\n' "$assess" | sed 's/^/macos-sign: spctl: /' >&2
 	if [ "$ok" = 1 ] && printf '%s\n' "$assess" | grep -qF 'source=Notarized Developer ID'; then
 		break
+	fi
+	if [ "$app" = 0 ] && printf '%s\n' "$assess" | grep -qF 'source=Unnotarized Developer ID' && has_ticket; then
+		log "Apple has the ticket for $bin; only this Mac does not know it yet"
+		exit 0
 	fi
 	tries=$((tries - 1))
 	if [ "$tries" -le 0 ]; then

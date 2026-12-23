@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -134,6 +135,77 @@ class ReleasePublishingTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("token cannot push to stigoleg/scoop-bucket", result.stderr)
         self.assertFalse(any(call["command"] == "goreleaser" for call in calls))
+
+
+SIGN = SCRIPT.with_name("macos-sign.sh")
+SIGN_STUB = r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import plistlib
+import sys
+
+command = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with Path(os.environ["SIGN_TEST_LOG"]).open("a") as log:
+    log.write(command + " " + " ".join(args) + "\n")
+if command == "security":
+    print('"Developer ID Application: Stig-Ole Gundersen (49P95434EE)"')
+elif command == "codesign" and "--display" in args:
+    print("CDHash=hash-of-" + args[args.index("--architecture") + 1], file=sys.stderr)
+elif command == "xcrun":
+    sys.stdout.buffer.write(plistlib.dumps({"status": "Accepted", "id": "test-id"}))
+elif command == "lipo":
+    print("x86_64 arm64")
+elif command == "spctl":
+    print(os.environ["SIGN_TEST_GATEKEEPER"], file=sys.stderr)
+    sys.exit("accepted" not in os.environ["SIGN_TEST_GATEKEEPER"])
+elif command == "curl":
+    name = args[args.index("--data") + 1]
+    if any(h in name for h in os.environ["SIGN_TEST_TICKETS"].split()):
+        print('{ "records" : [ { "recordType" : "DeveloperIDTicket" } ] }')
+    else:
+        print('{ "records" : [ { "serverErrorCode" : "NOT_FOUND" } ] }')
+'''
+
+
+@unittest.skipUnless(sys.platform == "darwin", "macos-sign.sh needs PlistBuddy")
+class NotarizationCheckTests(unittest.TestCase):
+    STALE = "keepalive: rejected\nsource=Unnotarized Developer ID"
+
+    def sign(self, gatekeeper, tickets=""):
+        with tempfile.TemporaryDirectory(prefix="keepalive-sign-test-") as work:
+            root = Path(work)
+            for name in ("security", "codesign", "xcrun", "lipo", "spctl", "curl", "ditto", "sleep"):
+                (root / name).write_text(SIGN_STUB)
+                (root / name).chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("KEEPALIVE_")}
+            env.update(PATH=str(root) + os.pathsep + env["PATH"], KEEPALIVE_NOTARIZE="1",
+                       SIGN_TEST_LOG=str(root / "calls"), SIGN_TEST_GATEKEEPER=gatekeeper, SIGN_TEST_TICKETS=tickets)
+            result = subprocess.run(["sh", str(SIGN), "keepalive"], cwd=root, env=env, capture_output=True, text=True, timeout=30)
+            return result, (root / "calls").read_text()
+
+    def test_gatekeeper_accepts(self):
+        result, calls = self.sign("keepalive: accepted\nsource=Notarized Developer ID")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("curl", calls)
+
+    def test_apple_has_the_ticket_this_mac_does_not_know(self):
+        result, calls = self.sign(self.STALE, "hash-of-x86_64 hash-of-arm64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Apple has the ticket", result.stderr)
+        self.assertEqual(calls.count("curl"), 2)
+
+    def test_a_ticket_for_one_architecture_is_not_enough(self):
+        for tickets in ("", "hash-of-x86_64", "hash-of-arm64"):
+            result, _ = self.sign(self.STALE, tickets)
+            self.assertEqual(result.returncode, 1, tickets)
+            self.assertIn("does not accept keepalive as notarized", result.stderr)
+
+    def test_other_rejections_stay_rejections(self):
+        for gatekeeper in ("keepalive: rejected\nsource=no usable signature", "keepalive: rejected"):
+            result, calls = self.sign(gatekeeper, "hash-of-x86_64 hash-of-arm64")
+            self.assertEqual(result.returncode, 1, gatekeeper)
+            self.assertNotIn("curl", calls)
 
 
 if __name__ == "__main__":

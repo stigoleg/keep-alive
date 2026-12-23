@@ -86,7 +86,9 @@ Actions only runs CI. Pushing a tag does not start any workflow.
 
    It then builds a preview: signed, not notarized, nothing published. It
    prints every asset and repository the release will touch and waits for
-   `y`. Then it runs `goreleaser release --clean` with notarization on. The
+   `y`. Do not run the preview's binaries: the release's have the same code
+   hash, and macOS remembers for some minutes that it was not notarized.
+   Then it runs `goreleaser release --clean` with notarization on. The
    notary service usually answers within a few minutes.
 
    Every release publishes `Casks/keepalive.rb` to `stigoleg/homebrew-tap`
@@ -125,6 +127,10 @@ To see why notarization was rejected:
   A bare command-line binary cannot be stapled. Gatekeeper checks the ticket
   online the first time a downloaded (quarantined) copy runs. The app is
   notarized separately and carries its ticket.
+- Gatekeeper on this Mac has to accept the result. When it says
+  `Unnotarized Developer ID` about the bare binary, `macos-sign.sh` asks
+  Apple's ticket service, as Gatekeeper on other Macs will, and goes on if
+  that has the ticket for both architectures.
 - The binary requires macOS 13 or later (`MACOSX_DEPLOYMENT_TARGET`), the app
   macOS 14 (`macos/Package.swift` and `macos/App/Info.plist`).
 
