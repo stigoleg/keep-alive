@@ -729,3 +729,126 @@ func TestScheduleFollowsTheTimeZone(t *testing.T) {
 	h.s.Stop(ReasonUser)
 	h.finish(ReasonUser)
 }
+
+// ---- pause ----
+
+func TestPauseAndResume(t *testing.T) {
+	h := newHarness(t, Config{Active: true})
+	h.start()
+	run := h.sim.next(t)
+	h.s.Resume() // not paused: nothing happens
+	h.s.Pause(0)
+	exited(t, run)
+	ev := h.waitFor(EventSnapshot)
+	if s := ev.Snapshot; ev.Message != "paused until resumed" || s.Paused != PauseUser || !s.UserPaused() || !s.PausedUntil.IsZero() ||
+		s.PowerHold != "" || s.Activity.State != activity.StateOff || !s.Active || !s.InWindow {
+		t.Fatalf("paused: %q, %+v", ev.Message, s)
+	}
+	h.assertCounts(1, 1)
+	h.clk.Advance(48 * time.Hour)
+	if s := h.s.Snapshot(); s.Paused != PauseUser {
+		t.Fatalf("a pause without an end ended: %+v", s)
+	}
+	h.s.Resume()
+	for ev = h.waitFor(EventSnapshot); ev.Message == ""; ev = h.waitFor(EventSnapshot) { // heartbeats
+	}
+	if s := ev.Snapshot; ev.Message != "resumed" || s.Paused != "" || s.UserPaused() || s.PowerHold == "" {
+		t.Fatalf("resumed: %q, %+v", ev.Message, s)
+	}
+	h.sim.next(t)
+	h.assertCounts(2, 1)
+	h.s.Stop(ReasonUser)
+	h.finish(ReasonUser)
+	h.assertCounts(2, 2)
+}
+
+func TestPauseEndsOnItsOwn(t *testing.T) {
+	h := newHarness(t, Config{})
+	h.start()
+	h.s.Pause(time.Hour)
+	h.s.Pause(30 * time.Minute) // replaces it
+	if s := h.s.Snapshot(); !s.PausedUntil.Equal(t0.Add(30 * time.Minute)) {
+		t.Fatalf("PausedUntil = %v", s.PausedUntil)
+	}
+	h.clk.Advance(30*time.Minute - time.Second)
+	if s := h.s.Snapshot(); s.Paused != PauseUser {
+		t.Fatalf("resumed early: %+v", s)
+	}
+	h.clk.Advance(time.Second)
+	for ev := h.waitFor(EventSnapshot); ev.Message != "resumed"; ev = h.waitFor(EventSnapshot) {
+	}
+	h.assertCounts(2, 1)
+	h.s.Stop(ReasonUser)
+	h.finish(ReasonUser)
+}
+
+// TestPauseEndsAfterSleep: timers stand still while the machine sleeps; the
+// heartbeat notices that the pause is over.
+func TestPauseEndsAfterSleep(t *testing.T) {
+	h := newHarness(t, Config{})
+	h.start()
+	h.s.Pause(time.Hour)
+	h.s.do(func(l *loop) { l.pauseTimer.Stop() })
+	h.clk.Advance(time.Hour)
+	ev := h.waitFor(EventSnapshot)
+	for ; ev.Message != "resumed"; ev = h.waitFor(EventSnapshot) {
+	}
+	if !ev.Time.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("noticed at %v", ev.Time)
+	}
+	h.s.Stop(ReasonUser)
+	h.finish(ReasonUser)
+}
+
+func TestPausedSessionStillEnds(t *testing.T) {
+	h := newHarness(t, Config{Duration: time.Hour})
+	h.start()
+	h.s.Pause(0)
+	h.clk.Advance(time.Hour)
+	h.finish(ReasonDuration)
+	h.assertCounts(1, 1)
+}
+
+func TestPauseAcrossWorkHours(t *testing.T) {
+	h := newHarness(t, Config{Schedule: mustSchedule(t, "daily 12:00-14:00")})
+	h.start() // 10:00, outside
+	reason := func(want Pause) {
+		t.Helper()
+		if s := h.s.Snapshot(); s.Paused != want {
+			t.Fatalf("paused by %q, want %q (%+v)", s.Paused, want, s)
+		}
+	}
+	reason(PauseSchedule)
+	h.s.Pause(time.Hour) // ends before the work hours: they are what counts
+	reason(PauseSchedule)
+	if !h.s.Snapshot().UserPaused() {
+		t.Fatal("the user's pause is hidden")
+	}
+	h.s.Pause(3 * time.Hour) // until 13:00
+	reason(PauseUser)
+	h.clk.Advance(2 * time.Hour)
+	if ev := h.waitFor(EventSchedule); ev.Message != "work hours started (until 14:00); still paused" {
+		t.Fatalf("message = %q", ev.Message)
+	}
+	h.assertCounts(0, 0)
+	h.clk.Advance(time.Hour)
+	for ev := h.waitFor(EventSnapshot); ev.Message != "resumed"; ev = h.waitFor(EventSnapshot) {
+	}
+	h.assertCounts(1, 0)
+	h.clk.Advance(time.Hour) // 14:00
+	h.waitFor(EventSchedule)
+	h.s.Pause(0)
+	reason(PauseUser)
+	h.s.Resume()
+	for ev := h.waitFor(EventSnapshot); ; ev = h.waitFor(EventSnapshot) {
+		if strings.HasPrefix(ev.Message, "resumed") {
+			if ev.Message != "resumed; outside work hours until Mon 12:00" {
+				t.Fatalf("message = %q", ev.Message)
+			}
+			break
+		}
+	}
+	h.assertCounts(1, 1)
+	h.s.Stop(ReasonUser)
+	h.finish(ReasonUser)
+}

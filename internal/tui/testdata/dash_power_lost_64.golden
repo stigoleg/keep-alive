@@ -17,4 +17,4 @@
 │ │ keepalive retries on its own, every 30 s at most         │ │
 │ ╰──────────────────────────────────────────────────────────╯ │
 ╰──────────────────────────────────────────────────────────────╯
- [a] activity off  [s] stop  [?] help  [q] quit
+ [a] activity off  [p] pause  [s] stop  [?] help  [q] quit

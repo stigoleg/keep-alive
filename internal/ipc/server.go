@@ -406,8 +406,27 @@ func (s *Server) handle(conn net.Conn, c Controller) {
 	case cmdSetActive:
 		c.SetActive(*req.Active)
 		s.reply(conn, success())
-	case cmdExtend:
-		c.Extend(time.Duration(*req.Seconds) * time.Second)
+	case cmdExtend, cmdSetEnd:
+		if s.info.Origin == OriginService {
+			// It would end until the next login; nobody means that.
+			s.reply(conn, failure("the login service has no end time; pause it instead"))
+			return
+		}
+		if req.Cmd == cmdExtend {
+			c.Extend(time.Duration(*req.Seconds) * time.Second)
+		} else {
+			c.SetEnd(*req.Until)
+		}
+		s.reply(conn, success())
+	case cmdPause:
+		var d time.Duration
+		if req.Seconds != nil {
+			d = time.Duration(*req.Seconds) * time.Second
+		}
+		c.Pause(d)
+		s.reply(conn, success())
+	case cmdResume:
+		c.Resume()
 		s.reply(conn, success())
 	case cmdSubscribe:
 		s.stream(conn, c)

@@ -500,16 +500,44 @@ func TestExtendNegativeClampsToOneMinute(t *testing.T) {
 	h.finish(ReasonDuration)
 }
 
-func TestExtendIndefiniteWarns(t *testing.T) {
+func TestExtendGivesAnOpenSessionAnEnd(t *testing.T) {
 	h := newHarness(t, Config{})
 	h.start()
-	h.s.Extend(time.Hour)
+	h.s.Extend(-time.Hour) // nothing to shorten
 	h.waitFor(EventWarning)
 	if snap := h.s.Snapshot(); !snap.EndsAt.IsZero() {
 		t.Fatalf("EndsAt = %v, want zero", snap.EndsAt)
 	}
-	h.s.Stop(ReasonUser)
-	h.finish(ReasonUser)
+	h.s.Extend(time.Hour)
+	if snap := h.s.Snapshot(); !snap.EndsAt.Equal(t0.Add(time.Hour)) || snap.Mode != ModeDuration || snap.Remaining != time.Hour {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	h.clk.Advance(time.Hour)
+	h.finish(ReasonDuration)
+	h.assertReleasedOnce()
+}
+
+func TestSetEnd(t *testing.T) {
+	for name, cfg := range map[string]Config{"open": {}, "duration": {Duration: 5 * time.Hour}} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, cfg)
+			h.start()
+			h.s.SetEnd(t0.Add(-time.Hour)) // never within a minute from now
+			if snap := h.s.Snapshot(); !snap.EndsAt.Equal(t0.Add(MinRemainingAfterShorten)) {
+				t.Fatalf("EndsAt = %v", snap.EndsAt)
+			}
+			h.s.SetEnd(t0.Add(2 * time.Hour))
+			if snap := h.s.Snapshot(); !snap.EndsAt.Equal(t0.Add(2*time.Hour)) || snap.Mode != ModeUntil {
+				t.Fatalf("snapshot = %+v", snap)
+			}
+			h.clk.Advance(2*time.Hour - time.Second)
+			if !h.s.Snapshot().Running {
+				t.Fatal("ended early")
+			}
+			h.clk.Advance(time.Second)
+			h.finish(ReasonUntil)
+		})
+	}
 }
 
 func TestSetActiveToggling(t *testing.T) {

@@ -122,6 +122,7 @@ type Pause string
 const (
 	PauseSchedule Pause = "schedule" // outside the work hours
 	PauseBattery  Pause = "battery"  // battery at or below the threshold
+	PauseUser     Pause = "user"     // Session.Pause
 )
 
 // Snapshot is the externally visible session state.
@@ -146,16 +147,26 @@ type Snapshot struct {
 	// Watching describes the watched processes, e.g. "zoom" or "process 4242".
 	Watching string
 	// Paused is why the session holds no power and simulates nothing right
-	// now; the work hours win when both apply.
+	// now. When several reasons apply it is the user's pause if that
+	// lasts longer than the work hours are away, then the work hours, then
+	// the battery.
 	Paused Pause
+	// PausedUntil is when the user's pause ends on its own (zero when there
+	// is none, or until Session.Resume). It is also set while Paused names
+	// the work hours.
+	PausedUntil time.Time
 }
+
+// UserPaused reports whether the user paused the session, also when Paused
+// names another reason.
+func (s Snapshot) UserPaused() bool { return s.Paused == PauseUser || !s.PausedUntil.IsZero() }
 
 // EventType names an Event.
 type EventType string
 
 const (
 	EventStarted  EventType = "started"
-	EventSnapshot EventType = "snapshot" // any state change, plus a heartbeat
+	EventSnapshot EventType = "snapshot" // any state change, plus a heartbeat; a message when the user pauses or resumes
 	EventActivity EventType = "activity" // activity status changed
 	EventBattery  EventType = "battery"  // every battery poll
 	EventWarning  EventType = "warning"

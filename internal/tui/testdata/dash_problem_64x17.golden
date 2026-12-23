@@ -13,4 +13,4 @@
 │ ╰──────────────────────────────────────────────────────────╯ │
 │ HOLDING   system + display awake                             │
 ╰──────────────────────────────────────────────────────────────╯
- [a] activity off  [s] stop  [?] help  [q] quit
+ [a] activity off  [p] pause  [s] stop  [?] help  [q] quit

@@ -23,6 +23,7 @@ var (
 	}
 	dashHelp = []helpKey{
 		{"a", "activity on or off"},
+		{"p", "pause or resume"},
 		{"+/-", "15 min more or less"},
 		{"?", "this help"},
 		{"s/esc", "stop, back to Home"},
@@ -31,6 +32,7 @@ var (
 	}
 	attachedHelp = []helpKey{
 		{"a", "activity on or off"},
+		{"p", "pause or resume"},
 		{"+/-", "15 min more or less"},
 		{"?", "this help"},
 		{"s/esc", "stop it (asks first)"},

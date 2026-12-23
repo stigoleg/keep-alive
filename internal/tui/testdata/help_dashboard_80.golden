@@ -3,8 +3,9 @@
 │                                                                              │
 │ KEYS                                                                         │
 │ [a]      activity on or off    [s/esc]  stop, back to Home                   │
-│ [+/-]    15 min more or less   [q]      stop and quit                        │
-│ [?]      this help             [ctrl+c] stop and quit                        │
+│ [p]      pause or resume       [q]      stop and quit                        │
+│ [+/-]    15 min more or less   [ctrl+c] stop and quit                        │
+│ [?]      this help                                                           │
 │                                                                              │
 │ Simulate activity makes small pointer arcs (up to 130 px) once you are idle, │
 │ so Teams and Slack show you as Active.                                       │

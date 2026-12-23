@@ -30,9 +30,9 @@ it also simulates activity, so Teams and Slack keep showing you as active.
 
 On a terminal keepalive opens an interactive UI; otherwise, or with --plain or
 --json, it runs headless and prints one line per event. Only one keepalive runs
-at a time: control it with "keepalive status", "stop", "active" and "extend",
-or start it at every login with "keepalive service install". "keepalive doctor"
-checks what works on this machine.
+at a time: control it with "keepalive status", "pause", "extend", "stop" and
+the other commands below, or start it at every login with "keepalive service
+install". "keepalive doctor" checks what works on this machine.
 
 Settings come from flags, KEEPALIVE_* environment variables and the config
 file ("keepalive config"), in that order.`
@@ -117,7 +117,7 @@ func (a *App) Command() *cobra.Command {
 		&cobra.Group{ID: groupSetup, Title: "Set up and check:"},
 	)
 
-	control := []*cobra.Command{a.statusCommand(), a.stopCommand(), a.activeCommand(), a.extendCommand()}
+	control := []*cobra.Command{a.statusCommand(), a.stopCommand(), a.pauseCommand(), a.resumeCommand(), a.extendCommand(), a.activeCommand()}
 	for _, c := range control {
 		c.GroupID = groupControl
 	}

@@ -63,8 +63,35 @@ func (f *fakeInstance) SetActive(on bool) {
 func (f *fakeInstance) Extend(d time.Duration) {
 	f.record("extend " + d.String())
 	f.mu.Lock()
+	if f.snap.EndsAt.IsZero() {
+		f.snap.EndsAt = time.Now()
+	}
 	f.snap.EndsAt = f.snap.EndsAt.Add(d)
 	f.snap.Remaining += d
+	f.mu.Unlock()
+}
+
+func (f *fakeInstance) SetEnd(t time.Time) {
+	f.record("end " + t.UTC().Format(time.RFC3339))
+	f.mu.Lock()
+	f.snap.EndsAt, f.snap.Remaining = t, time.Until(t)
+	f.mu.Unlock()
+}
+
+func (f *fakeInstance) Pause(d time.Duration) {
+	f.record("pause " + d.String())
+	f.mu.Lock()
+	f.snap.Paused, f.snap.PausedUntil = session.PauseUser, time.Time{}
+	if d > 0 {
+		f.snap.PausedUntil = time.Now().Add(d)
+	}
+	f.mu.Unlock()
+}
+
+func (f *fakeInstance) Resume() {
+	f.record("resume")
+	f.mu.Lock()
+	f.snap.Paused, f.snap.PausedUntil = "", time.Time{}
 	f.mu.Unlock()
 }
 
@@ -109,7 +136,7 @@ func timedSnap() session.Snapshot {
 }
 
 func TestControlCommandsWithoutInstance(t *testing.T) {
-	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"stop"}, {"active", "on"}, {"extend", "10m"}} {
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"stop"}, {"active", "on"}, {"extend", "10m"}, {"pause"}, {"resume"}, {"status", "--short"}} {
 		ta := newTestApp(t)
 		if code := ta.run(args...); code != ExitNoInstance {
 			t.Errorf("%v: exit %d, want %d", args, code, ExitNoInstance)
@@ -185,7 +212,7 @@ func TestStatusFollow(t *testing.T) {
 }
 
 func TestActiveExtendStop(t *testing.T) {
-	f := startInstance(t, timedSnap())
+	f := startInstanceFrom(t, timedSnap(), ipc.OriginTerminal)
 	ta := newTestApp(t)
 	ta.Now = time.Now
 	for _, args := range [][]string{{"active", "off"}, {"extend", "10m"}, {"extend", "-15m"}, {"extend", "30"}, {"stop"}} {
@@ -204,7 +231,7 @@ func TestActiveExtendStop(t *testing.T) {
 }
 
 func TestExtendOutput(t *testing.T) {
-	startInstance(t, timedSnap())
+	startInstanceFrom(t, timedSnap(), ipc.OriginTerminal)
 	ta := newTestApp(t)
 	ta.Now = time.Now
 	if code := ta.run("extend", "1h"); code != ExitOK {
@@ -218,15 +245,17 @@ func TestExtendOutput(t *testing.T) {
 func TestExtendErrors(t *testing.T) {
 	snap := timedSnap()
 	snap.Mode, snap.EndsAt, snap.Remaining = session.ModeIndefinite, time.Time{}, 0
-	f := startInstance(t, snap)
+	f := startInstanceFrom(t, snap, ipc.OriginTerminal)
 	ta := newTestApp(t)
-	if code := ta.run("extend", "10m"); code != ExitFailure {
+	if code := ta.run("extend", "-10m"); code != ExitFailure {
 		t.Fatalf("indefinite: exit %d", code)
 	}
-	if !strings.Contains(ta.stderr.String(), "no end time") || !strings.Contains(ta.stderr.String(), "--replace -d 2h") {
+	if !strings.Contains(ta.stderr.String(), "no end time to shorten") || !strings.Contains(ta.stderr.String(), "extend --until 17:00") {
 		t.Fatalf("stderr = %q", ta.stderr)
 	}
-	for _, args := range [][]string{{"extend"}, {"extend", "soon"}, {"extend", "30s"}, {"active", "maybe"}} {
+	for _, args := range [][]string{{"extend"}, {"extend", "soon"}, {"extend", "30s"}, {"active", "maybe"},
+		{"extend", "--until"}, {"extend", "--until", "25:00"}, {"extend", "--until=17:00", "1h"}, {"extend", "1h", "2h"},
+		{"pause", "soon"}, {"pause", "1h", "2h"}, {"resume", "now"}, {"status", "--short", "--json"}} {
 		ta := newTestApp(t)
 		if code := ta.run(args...); code != ExitUsage {
 			t.Errorf("%v: exit %d, want 2", args, code)
@@ -475,5 +504,73 @@ func TestUnreachableKeepaliveDoesNotRun(t *testing.T) {
 	}
 	if inst.held {
 		t.Fatal("interactive UI: claimed without a control socket")
+	}
+}
+
+func TestExtendSetsAnEnd(t *testing.T) {
+	open := timedSnap()
+	open.Mode, open.EndsAt, open.Remaining = session.ModeIndefinite, time.Time{}, 0
+	f := startInstanceFrom(t, open, ipc.OriginTerminal)
+	ta := newTestApp(t)
+	ta.Now = time.Now
+	if code := ta.run("extend", "1h"); code != ExitOK || !strings.Contains(ta.stdout.String(), "(1h0m left)") {
+		t.Fatalf("exit %d, %q, %q", code, ta.stdout, ta.stderr)
+	}
+	at := time.Now().Add(3 * time.Hour)
+	clock := at.Format("15:04")
+	want := time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), 0, 0, at.Location()).UTC().Format(time.RFC3339)
+	for _, args := range [][]string{{"--until", clock}, {"--until=" + clock}, {"-c", clock}} {
+		ta.stdout.Reset()
+		if code := ta.run(append([]string{"extend"}, args...)...); code != ExitOK || !strings.Contains(ta.stdout.String(), clock) {
+			t.Fatalf("%v: exit %d, %q, %q", args, code, ta.stdout, ta.stderr)
+		}
+	}
+	if got, all := strings.Join(f.recorded(), ","), "extend 1h0m0s"+strings.Repeat(",end "+want, 3); got != all {
+		t.Fatalf("calls %s, want %s", got, all)
+	}
+}
+
+func TestExtendTheServiceIsRefused(t *testing.T) {
+	f := startInstance(t, timedSnap())
+	for _, args := range [][]string{{"extend", "1h"}, {"extend", "--until", "17:00"}} {
+		ta := newTestApp(t)
+		if code := ta.run(args...); code != ExitFailure || !strings.Contains(ta.stderr.String(), "no end time") ||
+			!strings.Contains(ta.stderr.String(), `"keepalive pause 1h"`) {
+			t.Fatalf("%v: exit %d, %q", args, code, ta.stderr)
+		}
+	}
+	if len(f.recorded()) != 0 {
+		t.Fatalf("calls = %v", f.recorded())
+	}
+}
+
+func TestPauseAndResume(t *testing.T) {
+	f := startInstance(t, timedSnap())
+	run := func(want string, args ...string) {
+		t.Helper()
+		ta := newTestApp(t)
+		ta.Now = time.Now
+		if code := ta.run(args...); code != ExitOK || !strings.HasPrefix(ta.stdout.String(), want) {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q", args, code, ta.stdout, ta.stderr)
+		}
+	}
+	run("nothing to resume: awake, ", "resume")
+	run("paused until ", "pause", "90")
+	run("paused until ", "status", "--short")
+	run("paused until \"keepalive resume\"\nkeepalive still ends at ", "pause")
+	run("paused\n", "status", "--short")
+	run("resumed: awake, ", "resume")
+	if got := strings.Join(f.recorded(), ","); got != "resume,pause 1h30m0s,pause 0s,resume" {
+		t.Fatalf("calls %s", got)
+	}
+}
+
+func TestPauseWithoutASession(t *testing.T) {
+	startInstance(t, session.Snapshot{})
+	for _, args := range [][]string{{"pause"}, {"resume"}, {"extend", "1h"}} {
+		ta := newTestApp(t)
+		if code := ta.run(args...); code != ExitFailure || !strings.Contains(ta.stderr.String(), "no session is running") {
+			t.Fatalf("%v: exit %d, %q", args, code, ta.stderr)
+		}
 	}
 }

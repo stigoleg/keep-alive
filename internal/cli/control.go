@@ -14,6 +14,7 @@ import (
 	"github.com/stigoleg/keep-alive/v2/internal/config"
 	"github.com/stigoleg/keep-alive/v2/internal/ipc"
 	"github.com/stigoleg/keep-alive/v2/internal/session"
+	"github.com/stigoleg/keep-alive/v2/internal/util"
 )
 
 // stopWait bounds how long `keepalive stop` waits for the instance to exit.
@@ -44,6 +45,9 @@ func controlErr(err error) error {
 	if errors.Is(err, ipc.ErrNotRunning) {
 		return errNoInstance()
 	}
+	if errors.Is(err, ipc.ErrUnsupported) {
+		return runtimeErr(err, `restart it: "keepalive stop", then start it again (the login service: "keepalive service restart")`)
+	}
 	return runtimeErr(err, "")
 }
 
@@ -52,7 +56,7 @@ func statusInfo(st ipc.Status) output.StatusInfo {
 }
 
 func (a *App) statusCommand() *cobra.Command {
-	var asJSON, follow bool
+	var asJSON, follow, short bool
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show what the running keepalive is doing",
@@ -60,8 +64,10 @@ func (a *App) statusCommand() *cobra.Command {
 hours, activity simulation, the power hold, the battery and who started it.
 
 Exits with status 3 when no keepalive is running, so scripts can test for
-one. --follow keeps printing its events until it stops.`,
+one. --short prints a few words on one line, for a prompt or a status bar.
+--follow keeps printing its events until it stops.`,
 		Example: `  keepalive status
+  keepalive status --short
   keepalive status --json
   keepalive status --follow`,
 		Args: cobra.NoArgs,
@@ -81,6 +87,10 @@ one. --follow keeps printing its events until it stops.`,
 			st, err := c.Status(ctx)
 			if err != nil {
 				return controlErr(err)
+			}
+			if short {
+				fmt.Fprintln(a.Stdout, output.ShortStatus(statusInfo(st), a.Now()))
+				return nil
 			}
 			lines := output.NewJSONLines(a.Stdout)
 			if asJSON {
@@ -109,6 +119,9 @@ one. --follow keeps printing its events until it stops.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print JSON: one status object (and NDJSON events with --follow)")
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "keep printing events until the instance stops")
+	cmd.Flags().BoolVarP(&short, "short", "s", false, "print the state in a few words, on one line")
+	cmd.MarkFlagsMutuallyExclusive("short", "json")
+	cmd.MarkFlagsMutuallyExclusive("short", "follow")
 	return cmd
 }
 
@@ -213,6 +226,8 @@ for a while, so chat apps (Teams, Slack) keep showing you as active.`,
 				fmt.Fprintln(a.Stdout, "no session is running in the interactive UI; nothing changed")
 			case !on:
 				fmt.Fprintln(a.Stdout, "activity simulation off")
+			case snap.Paused == string(session.PauseUser):
+				fmt.Fprintln(a.Stdout, "activity simulation on (starts when keepalive resumes)")
 			case !snap.InWindow && snap.NextChange != nil:
 				next, _ := time.Parse(time.RFC3339Nano, *snap.NextChange)
 				fmt.Fprintf(a.Stdout, "activity simulation on (starts with the work hours at %s)\n", session.ClockText(a.Now(), next.Local()))
@@ -226,15 +241,18 @@ for a while, so chat apps (Teams, Slack) keep showing you as active.`,
 
 func (a *App) extendCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "extend DURATION",
+		Use:   "extend DURATION | --until HH:MM",
 		Short: "Move the end of the running keepalive",
 		Long: `Move the end of the running keepalive by DURATION: minutes ("30") or a
 duration ("1h", "15m"). A negative value ("-15m") shortens it, but never to
-less than one minute from now. Only sessions with an end (-d or -c) can be
-extended.`,
+less than one minute from now. --until sets the end to a time instead: the
+next time the clock shows it.
+
+A keepalive without an end gets one: "keepalive extend 1h" ends it in an hour.
+The login service has no end; "keepalive pause" pauses it.`,
 		Example: `  keepalive extend 30m
-  keepalive extend 1h
-  keepalive extend -15m`,
+  keepalive extend -15m
+  keepalive extend --until 17:00`,
 		// Flag parsing would read "-15m" as flags.
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -244,12 +262,9 @@ extended.`,
 			if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
 				return cmd.Help()
 			}
-			if len(args) != 1 {
-				return usageErr(errors.New("extend needs one duration"), `e.g. "keepalive extend 30m" or "keepalive extend -15m"`)
-			}
-			d, err := parseExtend(args[0])
+			d, until, err := a.extendArgs(args)
 			if err != nil {
-				return usageErr(err, `use minutes ("30") or a duration ("1h", "-15m")`)
+				return err
 			}
 			ctx := cmd.Context()
 			c, err := dial(ctx)
@@ -260,18 +275,32 @@ extended.`,
 			if err != nil {
 				return controlErr(err)
 			}
-			if !st.Snapshot.Running || st.Snapshot.EndsAt == nil {
-				return runtimeErr(errors.New("the running keepalive has no end time to move"),
-					`start it with one, e.g. "keepalive --replace -d 2h" or "keepalive --replace -c 17:00"`)
+			switch {
+			case !st.Snapshot.Running:
+				return errNoSession()
+			case st.Origin == ipc.OriginService:
+				return runtimeErr(errors.New("the login service has no end time"),
+					`pause it instead, e.g. "keepalive pause 1h"`)
+			case st.Snapshot.EndsAt == nil && d < 0:
+				return runtimeErr(errors.New("the running keepalive has no end time to shorten"),
+					`give it one, e.g. "keepalive extend 1h" or "keepalive extend --until 17:00"`)
 			}
-			if err := c.Extend(ctx, d); err != nil {
+			if until.IsZero() {
+				err = c.Extend(ctx, d)
+			} else {
+				err = c.SetEnd(ctx, until)
+			}
+			if err != nil {
 				return controlErr(err)
 			}
 			if st, err = c.Status(ctx); err != nil {
 				return controlErr(err)
 			}
 			snap := st.Snapshot
-			if snap.EndsAt != nil && snap.Remaining != nil {
+			if snap.EndsAt == nil { // versions before 2.1 ignore it
+				return controlErr(ipc.ErrUnsupported)
+			}
+			if snap.Remaining != nil {
 				end, _ := time.Parse(time.RFC3339Nano, *snap.EndsAt)
 				fmt.Fprintf(a.Stdout, "keepalive now runs until %s (%s left)\n",
 					session.ClockText(a.Now(), end.Local()), output.FormatDuration(time.Duration(*snap.Remaining)*time.Second))
@@ -279,7 +308,48 @@ extended.`,
 			return nil
 		},
 	}
+	// Read by extendArgs; here for the help, the man page and completion.
+	cmd.Flags().StringP("until", "c", "", "end at this time (HH:MM) instead")
 	return cmd
+}
+
+// errNoSession is for a running UI that keeps nothing awake.
+func errNoSession() error {
+	return runtimeErr(errors.New("no session is running in the interactive UI"), "start one there first")
+}
+
+// extendArgs reads the arguments of extend: how far to move the end, or the
+// time to move it to.
+func (a *App) extendArgs(args []string) (time.Duration, time.Time, error) {
+	const example = `e.g. "keepalive extend 30m", "keepalive extend -15m" or "keepalive extend --until 17:00"`
+	fail := func(err error, hint string) (time.Duration, time.Time, error) {
+		return 0, time.Time{}, usageErr(err, hint)
+	}
+	if len(args) == 0 {
+		return fail(errors.New("extend needs a duration or --until"), example)
+	}
+	name, value, inline := strings.Cut(args[0], "=")
+	if name == "--until" || name == "--clock" || name == "-c" {
+		switch {
+		case !inline && len(args) == 2:
+			value = args[1]
+		case !inline || len(args) != 1:
+			return fail(fmt.Errorf("%s needs one time", name), example)
+		}
+		t, err := util.NextClockTime(value, a.Now())
+		if err != nil {
+			return fail(fmt.Errorf("%s: %w", name, err), "")
+		}
+		return 0, t, nil
+	}
+	if len(args) != 1 {
+		return fail(errors.New("extend needs one duration"), example)
+	}
+	d, err := parseExtend(args[0])
+	if err != nil {
+		return fail(err, `use minutes ("30") or a duration ("1h", "-15m")`)
+	}
+	return d, time.Time{}, nil
 }
 
 // parseExtend reads "30", "1h", "+15m" or "-15m".

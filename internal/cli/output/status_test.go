@@ -30,12 +30,17 @@ func TestStatusGolden(t *testing.T) {
 	degraded.Schedule, degraded.NextChange = "daily 08:00-16:00", time.Date(2026, 3, 1, 16, 0, 0, 0, time.UTC)
 	degraded.Activity = activity.Status{State: activity.StateDegraded, Reason: "Accessibility permission is missing", Hint: `Grant Accessibility to "Ghostty"`}
 
+	byUser := timed
+	byUser.PowerHold, byUser.Activity = "", activity.Status{State: activity.StateOff}
+	byUser.Paused, byUser.PausedUntil = session.PauseUser, now.Add(30*time.Minute)
+
 	var buf bytes.Buffer
 	for _, c := range []struct {
 		origin string
 		snap   session.Snapshot
 	}{
 		{"terminal", timed},
+		{"terminal", byUser},
 		{"service", paused},
 		{"run", degraded},
 		{"terminal", session.Snapshot{}},
@@ -158,5 +163,67 @@ func TestBatteryPauseEvents(t *testing.T) {
 	}
 	if back := SnapshotFromJSON(js); back.Paused != session.PauseBattery || !back.Battery.Pause {
 		t.Fatalf("round trip: %+v", back)
+	}
+}
+
+func TestShortStatus(t *testing.T) {
+	now := start.Add(48 * time.Minute)
+	snap := func(change func(*session.Snapshot)) session.Snapshot {
+		s := runningSnap()
+		s.Mode, s.EndsAt, s.Remaining = session.ModeIndefinite, time.Time{}, 0
+		s.Activity = activity.Status{State: activity.StateWaitingIdle}
+		change(&s)
+		return s
+	}
+	for want, s := range map[string]session.Snapshot{
+		"nothing running (the interactive UI is open)": {},
+		"awake until stopped":                          snap(func(*session.Snapshot) {}),
+		"awake while zoom runs":                        snap(func(s *session.Snapshot) { s.Watching = "zoom" }),
+		"awake, 1h12m left (until 12:00)": snap(func(s *session.Snapshot) {
+			s.EndsAt, s.Remaining = time.Date(2026, 3, 1, 12, 0, 0, 0, time.Local), 72*time.Minute
+		}),
+		"awake until stopped, activity simulation not working": snap(func(s *session.Snapshot) {
+			s.Active, s.Activity.State = true, activity.StateDegraded
+		}),
+		"not keeping awake, power hold lost": snap(func(s *session.Snapshot) { s.PowerHold = "" }),
+		"paused":                             snap(func(s *session.Snapshot) { s.Paused, s.PowerHold = session.PauseUser, "" }),
+		"paused, battery low":                snap(func(s *session.Snapshot) { s.Paused, s.PowerHold = session.PauseBattery, "" }),
+		"paused outside the work hours until Mon 08:00": snap(func(s *session.Snapshot) {
+			s.Paused, s.PowerHold, s.InWindow = session.PauseSchedule, "", false
+			s.Schedule, s.NextChange = "Mon-Fri 08:00-16:00", time.Date(2026, 3, 2, 8, 0, 0, 0, time.Local)
+		}),
+	} {
+		if got := ShortStatus(StatusInfo{Snapshot: NewJSONSnapshot(s)}, now); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// TestPauseIsPrinted: pausing and resuming show in every human stream, and
+// a repeated snapshot does not.
+func TestPauseIsPrinted(t *testing.T) {
+	running := runningSnap()
+	paused := running
+	paused.Paused, paused.PausedUntil = session.PauseUser, start.Add(time.Hour)
+	events := []session.Event{
+		{Time: start, Type: session.EventStarted, Snapshot: running},
+		{Time: start, Type: session.EventSnapshot, Snapshot: paused, Message: "paused until 11:00"},
+		{Time: start, Type: session.EventSnapshot, Snapshot: paused},
+		{Time: start, Type: session.EventSnapshot, Snapshot: running, Message: "resumed"},
+	}
+	var human, run, follow bytes.Buffer
+	hp, rp, fp := NewHuman(&human, false), NewRun(&run, false), NewFollow(&follow, false)
+	for _, ev := range events {
+		hp.Print(ev)
+		rp.Print(ev)
+		fp.Print(NewJSONEvent(ev))
+	}
+	for name, out := range map[string]string{"human": human.String(), "run": run.String(), "follow": follow.String()} {
+		if n := strings.Count(out, "\n"); n != 3 || !strings.Contains(out, "paused until 11:00\n") || !strings.HasSuffix(out, "resumed\n") {
+			t.Errorf("%s printed:\n%s", name, out)
+		}
+	}
+	if got := SnapshotFromJSON(NewJSONSnapshot(paused)); !got.PausedUntil.Equal(paused.PausedUntil) || !got.UserPaused() {
+		t.Errorf("snapshot through JSON: %+v", got)
 	}
 }

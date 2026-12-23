@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/stigoleg/keep-alive/v2/internal/activity"
+	"github.com/stigoleg/keep-alive/v2/internal/ipc"
 	"github.com/stigoleg/keep-alive/v2/internal/power"
 	"github.com/stigoleg/keep-alive/v2/internal/session"
 )
@@ -231,6 +232,10 @@ func (m Model) onEvent(ev session.Event) (tea.Model, tea.Cmd) {
 		m = m.flash(flashWarn, ev.Message, flashTime)
 	case session.EventSchedule:
 		m = m.flash(flashInfo, ev.Message, flashTime)
+	case session.EventSnapshot: // a message when paused or resumed, here or elsewhere
+		if ev.Message != "" {
+			m = m.flash(flashInfo, ev.Message, flashTime)
+		}
 	}
 	return m, waitEvent(d.ctrl)
 }
@@ -319,6 +324,11 @@ func (m Model) dashKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			text = "activity simulation on"
 		}
 		return m, func() tea.Msg { return actionMsg{c: c, text: text, err: c.SetActive(on)} }
+	case "p":
+		if d.snap.UserPaused() {
+			return m, func() tea.Msg { return actionMsg{c: c, text: "resumed", err: c.Resume()} }
+		}
+		return m, func() tea.Msg { return actionMsg{c: c, text: "paused until resumed", err: c.Pause()} }
 	case "+", "=":
 		return m.extend(extendStep)
 	case "-":
@@ -340,8 +350,11 @@ func (m Model) dashKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) extend(by time.Duration) (tea.Model, tea.Cmd) {
 	d := &m.dash
-	if d.snap.EndsAt.IsZero() {
-		return m.flash(flashWarn, "+/- only change a session with an end: for a duration or until a time", flashTime), nil
+	if inst := d.ctrl.Attached(); inst != nil && inst.Origin == ipc.OriginService {
+		return m.flash(flashWarn, "the login service has no end; pause it with p instead", flashTime), nil
+	}
+	if d.snap.EndsAt.IsZero() && by < 0 {
+		return m.flash(flashWarn, "no end to move; + ends it in "+shortDuration(extendStep), flashTime), nil
 	}
 	c, now := d.ctrl, m.now
 	return m, func() tea.Msg {
@@ -349,7 +362,10 @@ func (m Model) extend(by time.Duration) (tea.Model, tea.Cmd) {
 			return actionMsg{c: c, err: err}
 		}
 		s, err := c.Snapshot()
-		if err != nil || s.EndsAt.IsZero() {
+		if err == nil && s.EndsAt.IsZero() { // versions before 2.1 ignore it
+			return actionMsg{c: c, err: ipc.ErrUnsupported}
+		}
+		if err != nil {
 			return actionMsg{c: c, text: "moved the end"}
 		}
 		t := now()
@@ -422,17 +438,20 @@ func (m Model) dashPage(level int) *canvas {
 	case d.stopping:
 		c.footerText("stopping…", st.Muted)
 	default:
-		keys := []keyHint{{"a", "activity on", "activity"}}
+		keys := []keyHint{{"a", "activity on", "activity"}, {"p", "pause", ""}}
 		if s.Active {
 			keys[0].label = "activity off"
 		}
+		if s.UserPaused() {
+			keys[1].label = "resume"
+		}
 		if !s.EndsAt.IsZero() {
-			keys = append(keys, keyHint{"+/-", "15 min", ""})
+			keys = append(keys, keyHint{"+/-", "15 min", "15m"})
 		}
 		if inst != nil {
-			keys = append(keys, keyHint{"s", "stop…", "stop"}, keyHint{"?", "help", ""}, keyHint{"q", "detach", ""})
+			keys = append(keys, keyHint{"s", "stop…", "stop"}, keyHint{"?", "help", keyOnly}, keyHint{"q", "detach", ""})
 		} else {
-			keys = append(keys, keyHint{"s", "stop", ""}, keyHint{"?", "help", ""}, keyHint{"q", "quit", ""})
+			keys = append(keys, keyHint{"s", "stop", ""}, keyHint{"?", "help", keyOnly}, keyHint{"q", "quit", ""})
 		}
 		c.keyHints(keys...)
 	}
@@ -447,6 +466,11 @@ func (m Model) statusPill(now time.Time) (pill, aside string) {
 		return st.pill(pillMuted, st.g.stopped, "STOPPED"), ""
 	case !s.Running:
 		return st.pill(pillMuted, st.g.off, "STARTING"), ""
+	case s.Paused == session.PauseUser:
+		if !s.PausedUntil.IsZero() {
+			aside = "until " + session.ClockText(now, s.PausedUntil)
+		}
+		return st.pill(pillWarn, st.g.paused, "PAUSED"), aside
 	case !s.InWindow:
 		if !s.NextChange.IsZero() {
 			aside = "until " + session.ClockText(now, s.NextChange)
@@ -483,6 +507,14 @@ func (m Model) hero(c *canvas, s session.Snapshot, now time.Time) {
 		if !ended {
 			line = "Starting…"
 		}
+	case s.Paused == session.PauseUser && !ended:
+		if s.PausedUntil.IsZero() {
+			line = "Paused until you press p"
+			break
+		}
+		until, when := s.PausedUntil.Sub(now), session.ClockText(now, s.PausedUntil)
+		digits, label, short = clockDigits(until, false), "until it resumes"+sep+when, "until "+when
+		left, right = st.Bold.Render(span(until))+st.Muted.Render(" until it resumes"), st.Muted.Render("at ")+when
 	case !s.InWindow && !ended:
 		switch until := s.NextChange.Sub(now); {
 		case s.NextChange.IsZero():
@@ -550,7 +582,7 @@ func (m Model) rows(c *canvas, s session.Snapshot, now time.Time) {
 			}
 		}
 	}
-	if c.wide() && (s.Schedule != "" || s.Battery.Threshold > 0 || s.Watching != "") {
+	if c.wide() && (s.Schedule != "" || s.Battery.Threshold > 0 || s.Watching != "" || showEnd(s)) {
 		var act, hold *calloutText
 		c.columns((c.width-columnGap)/2,
 			func(l *canvas) { act, hold = m.activityRow(l, s, now), m.holdingRow(l, s) },
@@ -563,9 +595,18 @@ func (m Model) rows(c *canvas, s session.Snapshot, now time.Time) {
 	explain(m.holdingRow(c, s))
 }
 
+// showEnd reports whether the end needs a row: during a pause it has given
+// up the digits.
+func showEnd(s session.Snapshot) bool {
+	return s.Paused == session.PauseUser && !s.EndsAt.IsZero()
+}
+
 // limitRows are the rows of what pauses or ends the session.
 func (m Model) limitRows(c *canvas, s session.Snapshot, now time.Time) {
 	st := m.st
+	if showEnd(s) {
+		c.labelRow("Ends", session.ClockText(now, s.EndsAt), st.Muted.Render(span(s.EndsAt.Sub(now))+" left"))
+	}
 	if s.Schedule != "" {
 		right := ""
 		switch {
@@ -589,6 +630,10 @@ func (m Model) limitRows(c *canvas, s session.Snapshot, now time.Time) {
 func (m Model) holdingRow(c *canvas, s session.Snapshot) *calloutText {
 	st := m.st
 	switch {
+	case s.Paused == session.PauseUser:
+		if c.level < fitNoHolding {
+			c.labelRow("Holding", st.Muted.Render("nothing while paused"), "")
+		}
 	case !s.InWindow:
 		if c.level < fitNoHolding {
 			c.labelRow("Holding", c.pick("", st.Muted.Render("nothing outside the work hours"), st.Muted.Render("nothing while paused")), "")
@@ -633,6 +678,8 @@ func (m Model) activityRow(c *canvas, s session.Snapshot, now time.Time) *callou
 	switch {
 	case !s.Active:
 		state = st.Muted.Render("off")
+	case s.Paused == session.PauseUser:
+		state = muted("on · paused")
 	case !s.InWindow:
 		state = muted("on · resumes with the work hours", "on · paused")
 	case s.Paused == session.PauseBattery:

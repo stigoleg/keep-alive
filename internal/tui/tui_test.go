@@ -179,16 +179,72 @@ func TestExtendAndShorten(t *testing.T) {
 
 	h.press("s")
 	h.settle()
-	h.press("up", "enter") // until stopped: + only explains
+	h.press("up", "enter") // until stopped: - only explains, + sets an end
 	c = st.last(t)
-	h.press("+")
+	h.press("-")
 	h.settle()
 	if len(c.Calls()) != 0 {
 		t.Fatalf("calls %v on an indefinite session", c.Calls())
 	}
-	if !strings.Contains(h.m.View(), "+/- only change a session with an end") {
+	if !strings.Contains(h.m.View(), "no end to move; + ends it in 15m") {
 		t.Fatalf("no message:\n%s", h.m.View())
 	}
+	h.press("+")
+	h.settle()
+	if got := strings.Join(c.Calls(), ","); got != "extend 15m0s" {
+		t.Fatalf("calls %s", got)
+	}
+}
+
+func TestPauseKey(t *testing.T) {
+	st := &starter{}
+	h := newHarness(t, testOptions(st), 64)
+	h.press("enter")
+	c := st.last(t)
+	h.press("p")
+	h.settle()
+	if v := h.m.View(); !strings.Contains(v, "PAUSED") || !strings.Contains(v, "Paused until you press p") ||
+		!strings.Contains(v, "nothing while paused") || !strings.Contains(v, "resume") {
+		t.Fatalf("after p:\n%s", v)
+	}
+	h.press("p")
+	h.settle()
+	if got := strings.Join(c.Calls(), ","); got != "pause,resume" {
+		t.Fatalf("calls %s", got)
+	}
+	if v := h.m.View(); !strings.Contains(v, "AWAKE") {
+		t.Fatalf("after p p:\n%s", v)
+	}
+}
+
+func TestTitle(t *testing.T) {
+	st := &starter{}
+	o := testOptions(st)
+	o.Title = true
+	h := newHarness(t, o, 64)
+	title := func(want string) {
+		t.Helper()
+		if h.m.lastTitle != want {
+			t.Fatalf("title %q, want %q", h.m.lastTitle, want)
+		}
+	}
+	title("keepalive")
+	h.press("enter")
+	h.settle()
+	title("awake · keepalive")
+	h.press("+")
+	h.settle()
+	title("15m left · keepalive")
+	h.press("p")
+	h.settle()
+	title("paused · keepalive")
+	// A second later nothing is sent: the title is the same.
+	if _, cmd := h.m.syncTitle(); cmd != nil {
+		t.Fatal("the same title was sent again")
+	}
+	h.press("p", "s")
+	h.settle()
+	title("keepalive")
 }
 
 func TestStopKeepsOptions(t *testing.T) {
@@ -356,9 +412,10 @@ func TestAttachStopAsksFirst(t *testing.T) {
 
 func TestAttachedKeysGoToTheController(t *testing.T) {
 	h, c := attachedHarness(t, timedSnap())
-	h.press("a", "+", "-")
+	c.inst.Origin = "terminal"
+	h.press("a", "+", "-", "p")
 	h.settle()
-	if got := strings.Join(c.Calls(), ","); got != "active false,extend 15m0s,extend -15m0s" {
+	if got := strings.Join(c.Calls(), ","); got != "active false,extend 15m0s,extend -15m0s,pause" {
 		t.Fatalf("calls %s", got)
 	}
 	if h.m.home.opts.active {
@@ -563,5 +620,15 @@ func TestHomeRelative(t *testing.T) {
 		if got := homeRelative(p); got != p {
 			t.Errorf("homeRelative(%q) = %q, want it unchanged", p, got)
 		}
+	}
+}
+
+func TestServiceHasNoEnd(t *testing.T) {
+	h, c := attachedHarness(t, timedSnap())
+	c.inst.Origin = "service"
+	h.press("+")
+	h.settle()
+	if len(c.Calls()) != 0 || !strings.Contains(h.m.View(), "the login service has no end") {
+		t.Fatalf("calls %v:\n%s", c.Calls(), h.m.View())
 	}
 }

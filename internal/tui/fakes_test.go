@@ -78,6 +78,24 @@ func (f *fakeCtrl) Snapshot() (session.Snapshot, error) {
 func (f *fakeCtrl) Events() <-chan session.Event { return f.events }
 func (f *fakeCtrl) Attached() *Instance          { return f.inst }
 
+func (f *fakeCtrl) Pause() error {
+	f.record("pause")
+	f.setPaused(session.PauseUser)
+	return nil
+}
+
+func (f *fakeCtrl) Resume() error {
+	f.record("resume")
+	f.setPaused("")
+	return nil
+}
+
+func (f *fakeCtrl) setPaused(p session.Pause) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snap.Paused, f.snap.PausedUntil = p, time.Time{}
+}
+
 func (f *fakeCtrl) SetActive(on bool) error {
 	f.record(fmt.Sprintf("active %v", on))
 	f.mu.Lock()
@@ -89,6 +107,9 @@ func (f *fakeCtrl) SetActive(on bool) error {
 func (f *fakeCtrl) Extend(d time.Duration) error {
 	f.record("extend " + d.String())
 	f.mu.Lock()
+	if f.snap.EndsAt.IsZero() {
+		f.snap.EndsAt = testNow
+	}
 	f.snap.EndsAt = f.snap.EndsAt.Add(d)
 	f.mu.Unlock()
 	return nil

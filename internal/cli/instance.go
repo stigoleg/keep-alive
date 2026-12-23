@@ -307,6 +307,24 @@ func (c *switchController) Extend(d time.Duration) {
 	}
 }
 
+func (c *switchController) SetEnd(t time.Time) {
+	if s := c.get(); s != nil {
+		s.SetEnd(t)
+	}
+}
+
+func (c *switchController) Pause(d time.Duration) {
+	if s := c.get(); s != nil {
+		s.Pause(d)
+	}
+}
+
+func (c *switchController) Resume() {
+	if s := c.get(); s != nil {
+		s.Resume()
+	}
+}
+
 func (c *switchController) Subscribe() (<-chan session.Event, func()) {
 	if s := c.get(); s != nil {
 		return s.Subscribe()

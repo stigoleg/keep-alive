@@ -14,5 +14,5 @@
  │ keepalive checks again every 60 s  │
  ╰────────────────────────────────────╯
  HOLDING   system + display awake
- [a] activity  [s] stop  [?] help
+ [a] activity  [p] pause  [s] stop  [?]
  [q] quit

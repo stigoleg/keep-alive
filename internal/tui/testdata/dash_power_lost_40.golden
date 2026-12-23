@@ -18,5 +18,5 @@
  │ every 30 s at most                 │
  ╰────────────────────────────────────╯
 
- [a] activity  [s] stop  [?] help
+ [a] activity  [p] pause  [s] stop  [?]
  [q] quit

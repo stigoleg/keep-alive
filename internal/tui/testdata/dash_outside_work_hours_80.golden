@@ -10,4 +10,4 @@
 │ HOURS     Mon–Fri 08:00–16:00                               starts Tue 08:00 │
 │ HOLDING   nothing outside the work hours                                     │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- [a] activity off  [s] stop  [?] help  [q] quit
+ [a] activity off  [p] pause  [s] stop  [?] help  [q] quit

@@ -336,7 +336,10 @@ func instanceCheck(s *doctorSection, st ipc.Status, now time.Time) {
 			detail = fmt.Sprintf("running since %s (%s, pid %d)", session.ClockText(now.Local(), t.Local()), orDefault(st.Origin, "terminal"), st.PID)
 		}
 	}
-	if snap.Active {
+	switch {
+	case snap.Paused != "":
+		detail += ", paused"
+	case snap.Active:
 		detail += ", active: " + output.ActivityText(activity.Status{
 			State: activity.State(snap.Activity.State), Method: snap.Activity.Method, Reason: snap.Activity.Reason,
 		}, false)
