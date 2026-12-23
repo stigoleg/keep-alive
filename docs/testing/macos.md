@@ -274,6 +274,38 @@ KEEPALIVE_RUNTIME_DIR=/tmp keepalive stop
   `/private/tmp/keepalive-<uid>` is `drwx------`; `status` (through the real
   path) and `stop` (through the `/tmp` symlink) find the running keepalive.
 
+## 14. Menu bar app
+
+On macOS 14 or later: `brew install --cask stigoleg/tap/keepalive-app`, or
+`KeepAlive_<version>_darwin_universal.zip` from the release, moved to
+Applications. Then open KeepAlive.
+
+- [ ] It opens without a Gatekeeper warning, and a cup is in the menu bar.
+- [ ] Click the cup: the panel opens under it. Another click, Escape and a
+  click anywhere else each close it.
+- [ ] `30 min`: the panel turns from blue to orange, the ring is full, and
+  `30m` is next to the cup. `keepalive status` in a terminal shows the
+  session as started by the app. Pause, Resume, `+`, `-`, `End at…` and
+  Stop do what they say.
+- [ ] Turn on `Simulate activity` and keep hands off: macOS asks for
+  **KeepAlive** under Accessibility and Input Monitoring, not for a
+  terminal. After you allow it, the panel says `Moving the pointer while
+  you are away`, and the graph fills.
+- [ ] Start a session and quit the app: `keepalive status` exits 3, and
+  `pmset -g assertions | grep keepalive` prints nothing. The same after
+  `killall -9 KeepAlive`.
+- [ ] With `keepalive --plain -d 30` in a terminal, the panel shows that
+  session as started in a terminal, and can pause and stop it.
+- [ ] Settings → `Open at login`, then log out and back in: the cup is there.
+- [ ] Login Service → Install and Start: step 10 holds, with the
+  `keepalive` inside the app. Remove it again.
+- [ ] Run Command with `sleep 30`: the Mac is kept awake meanwhile. Quitting
+  the app before it ends asks first.
+- [ ] Start a session of 1 minute and close the panel: a notification from
+  KeepAlive says that it ended.
+- [ ] Turn on VoiceOver (⌘F5): every button and switch in the panel has a
+  name, and switches say whether they are on.
+
 ## Report back
 
 Paste:
