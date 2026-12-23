@@ -176,8 +176,9 @@ behave the same and share the [config file](#configuration):
 - A session that the app started ends when you quit the app, also if it
   crashes. For a session that goes on without the app, use the
   [login service](#background-service).
-- The panel's switches start from the config file. Duration, work hours and
-  battery limit come from the panel, or from the profile you start.
+- The panel's switches start from the config file. Its duration and work
+  hours are for a terminal and the login service: in the panel you choose
+  them yourself, or start a profile that has them.
 - **Settings** opens the app's window. It edits the config file, with a page
   for the session defaults and one for each profile, and has the login
   service and a health check (`keepalive doctor`). There you can also open

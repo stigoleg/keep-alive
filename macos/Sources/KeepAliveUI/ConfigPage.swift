@@ -72,7 +72,7 @@ struct ConfigPage: View {
             toggle("keep_display", "Keep the display on", config)
         } footer: {
             Footnote(profile.isEmpty
-                ? "The panel has its own duration, work hours and battery limit. These apply in a terminal and to the login service."
+                ? "The switches in the panel start from these settings. Duration and work hours apply in a terminal and to the login service."
                 : "What this profile does not set comes from the session defaults.")
         }
         Section("Activity Simulation") {
