@@ -265,13 +265,7 @@ func (a *App) addSessionFlags(cmd *cobra.Command, f *sessionFlags) {
 	fs.Bool("keep-display", def.KeepDisplay, "keep the display on too (false keeps only the system awake)")
 	fs.String(config.ProfileFlag, "", `use the settings of this profile in the config file, e.g. "work"`)
 	setGroup(fs, groupSession, "duration", "clock", "battery", "schedule", "pid", "while", "keep-display", config.ProfileFlag)
-	_ = cmd.RegisterFlagCompletionFunc(config.ProfileFlag, func(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-		path, _, err := a.configPath(cmd)
-		if err != nil {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		}
-		return config.ProfileNames(path), cobra.ShellCompDirectiveNoFileComp
-	})
+	_ = cmd.RegisterFlagCompletionFunc(config.ProfileFlag, a.completeProfile)
 
 	fs.BoolP("active", "a", false, "simulate activity, so Teams and Slack keep showing you as active")
 	fs.Duration("active-idle", def.ActiveIdle, "idle time before activity is simulated (at least 10s)")
@@ -548,4 +542,13 @@ func (a *App) checkBattery(threshold int, pause bool) error {
 			"choose a lower --battery value")
 	}
 	return nil
+}
+
+// completeProfile completes the name of a profile in the config file.
+func (a *App) completeProfile(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	path, _, err := a.configPath(cmd)
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return config.ProfileNames(path), cobra.ShellCompDirectiveNoFileComp
 }

@@ -110,6 +110,9 @@ func (m *launchd) Uninstall() error {
 
 func (m *launchd) Status() (State, error) {
 	st := State{Path: m.path(), Installed: exists(m.path())}
+	if data, err := os.ReadFile(m.path()); err == nil {
+		st.Executable, st.Args = plistProgram(data)
+	}
 	out, err := m.print()
 	if err != nil {
 		if st.Installed {
@@ -217,6 +220,49 @@ func plist(spec Spec) []byte {
 	}
 	b.WriteString("</dict>\n</plist>\n")
 	return b.Bytes()
+}
+
+// plistProgram reads the executable and the session flags back from a file
+// that plist wrote.
+func plistProgram(data []byte) (executable string, args []string) {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	key, list := "", []string(nil)
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			break
+		}
+		if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "array" && key == "ProgramArguments" {
+			break
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok || (start.Name.Local != "key" && start.Name.Local != "string") {
+			continue
+		}
+		var text string
+		if d.DecodeElement(&text, &start) != nil {
+			break
+		}
+		if start.Name.Local == "key" {
+			key = text
+		} else if key == "ProgramArguments" {
+			list = append(list, text)
+		}
+	}
+	if len(list) == 0 {
+		return "", nil
+	}
+	args = []string{}
+	for i := 1; i < len(list); i++ {
+		switch {
+		case i == 1 && list[i] == "--plain":
+		case list[i] == "--origin" && i+1 < len(list):
+			i++
+		default:
+			args = append(args, list[i])
+		}
+	}
+	return list[0], args
 }
 
 func xmlText(s string) string {

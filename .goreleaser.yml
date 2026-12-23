@@ -230,7 +230,10 @@ homebrew_casks:
       - man/keepalive-config.1
       - man/keepalive-config-init.1
       - man/keepalive-config-path.1
+      - man/keepalive-config-remove-profile.1
+      - man/keepalive-config-set.1
       - man/keepalive-config-show.1
+      - man/keepalive-config-unset.1
       - man/keepalive-doctor.1
       - man/keepalive-extend.1
       - man/keepalive-pause.1

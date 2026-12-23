@@ -879,3 +879,14 @@ func TestSchtasksReinstallOnOtherLanguages(t *testing.T) {
 		t.Fatalf("commands = %q", got)
 	}
 }
+
+func TestPlistProgram(t *testing.T) {
+	spec := Spec{Executable: "/Applications/A & B.app/keepalive", Args: []string{"--schedule=Mon-Fri 08:00-16:00", "--active", "--origin", "service"}, LogPath: "/l"}
+	exe, args := plistProgram(plist(spec))
+	if exe != spec.Executable || len(args) != 2 || args[0] != spec.Args[0] || args[1] != "--active" {
+		t.Fatalf("%q %q", exe, args)
+	}
+	if exe, args := plistProgram([]byte("<plist><dict>")); exe != "" || args != nil {
+		t.Fatalf("from a broken file: %q %q", exe, args)
+	}
+}
