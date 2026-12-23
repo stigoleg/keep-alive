@@ -133,6 +133,11 @@ options to use, then follow a dashboard with the time left, the activity
 state, the work hours, the battery and the power hold. Opened while another
 keepalive runs, it attaches to that one; quitting then leaves it running.
 
+It follows the width of the terminal, with two columns from 88 columns. `p`
+pauses and resumes, `+` and `-` move the end by 15 minutes, `?` lists every
+key. The terminal's title shows the time left, so you can see it from another
+tab.
+
 ## Activity simulation
 
 Teams and Slack mark you Away after a few minutes without input. With `-a`,
@@ -267,6 +272,8 @@ windows  = HH:MM-HH:MM { "," HH:MM-HH:MM }   24-hour; 24:00 allowed as an end
   start day: `Fri 22:00-02:00` is Friday 22:00 to Saturday 02:00.
 - Equal start and end is an error; use `00:00-24:00` for a whole day.
 - Overlapping or touching windows count as one.
+- On macOS and Linux the hours follow the system's time zone when you travel,
+  also while keepalive runs.
 - `-d`, `-c` and `-b` still end the whole session (in the
   [login service](#background-service) `-b` pauses it instead).
 
@@ -285,7 +292,9 @@ running when keepalive starts.
 `keepalive run` gives the command the terminal and always exits with the
 command's exit code. If it cannot keep the machine awake, it prints a
 warning and runs the command anyway. Session flags go before `--`
-(`keepalive run -a -b 20 -- rsync -a ~/photos nas:/backup`). It also works
+(`keepalive run -a -b 20 -- rsync -a ~/photos nas:/backup`). A duration, work
+hours or a battery limit count only as flags; those in the config file are
+ignored here. It also works
 next to a keepalive that is already running, and sends no desktop
 notification when the command ends. `keepalive stop` ends the keep-awake
 part only; the command keeps running.
@@ -302,6 +311,7 @@ sends, then does not reach the command, which can outlive keepalive.
 ```sh
 keepalive service install --schedule "Mon-Fri 08:00-16:00" -a
 keepalive service status
+keepalive service restart     # apply config file changes now
 keepalive service uninstall
 ```
 
@@ -314,13 +324,17 @@ except the limits that would end it for good (`-d`, `-c`/`--until`,
 time the service starts. A `duration` there (or in `KEEPALIVE_DURATION`)
 does not apply to the service: it logs that and shows a warning, and
 `service install` warns about it too. Installing again replaces the
-service.
+service and its flags.
+
+`service start` starts it again after `keepalive stop` without waiting for
+the next login, and `service restart` applies config file changes or a new
+version at once. Both keep the flags it was installed with.
 
 The service cannot start while a keepalive started elsewhere runs. On a
 terminal, `service install` asks whether to stop that one; `--replace`
 stops it without asking. Otherwise it installs anyway and warns that the
-service will not start while the other one runs: stop it and install
-again, or log out and back in.
+service will not start while the other one runs: run `keepalive stop`, then
+`keepalive service start`, or log out and back in.
 
 With `-b`, the service pauses instead of ending: at the threshold it stops
 keeping the machine awake, and it carries on once the battery is 5 points
@@ -340,9 +354,13 @@ service or `keepalive run`), these commands control it:
 
 ```sh
 keepalive status            # what it is doing; exit status 3 if none is running
+keepalive status --short    # the same in a few words, for a status bar
 keepalive status --follow   # and keep printing its events
-keepalive active on         # turn activity simulation on (or off)
+keepalive pause 1h          # let the machine sleep for an hour
+keepalive resume            # or end the pause now
 keepalive extend 30m        # move the end; -15m shortens it
+keepalive extend --until 17:00
+keepalive active on         # turn activity simulation on (or off)
 keepalive stop
 ```
 
@@ -354,6 +372,14 @@ keepalive 2.0.1 · pid 4242 · started in a terminal at 10:02
   battery     80% · stops at 20%
 ```
 
+- `pause` releases the sleep hold and stops simulating activity, for a while
+  or, without a duration, until `resume`. A session with an end still ends
+  then. A pause is not kept across a restart or a new login.
+- `extend` gives a session without an end one. The login service has no end
+  and refuses it; pause the service instead.
+- A keepalive older than 2.1 does not know `pause`, `resume` and
+  `extend --until`; restart it after an update.
+
 Running `keepalive` in a terminal while another one runs opens the UI
 attached to it. Starting a second session fails and points at the running
 one; `--replace` takes over instead.
@@ -361,7 +387,7 @@ one; `--replace` takes over instead.
 ## Configuration
 
 Settings you always want go in a TOML file. Precedence: flag > `KEEPALIVE_*`
-environment variable > config file > default.
+environment variable > [profile](#profiles) > config file > default.
 
 ```sh
 keepalive config init     # write a commented template
@@ -386,9 +412,42 @@ schedule = "Mon-Fri 08:00-16:00"
 KEEPALIVE_ACTIVE_IDLE=3m keepalive -a
 ```
 
+`config init` does not touch an existing file; `config init --force`
+replaces it and keeps the old one as `config.toml.bak`.
+
+### Profiles
+
+A profile is a named set of the same settings, in a table at the end of the
+file:
+
+```toml
+battery = 20
+
+[profiles.work]
+schedule = "Mon-Fri 08:00-16:00"
+active = true
+
+[profiles.presenting]
+active_keys = true
+battery = 0              # 0 or "" turns off a limit set above
+```
+
+```sh
+keepalive --profile presenting -d 1h
+keepalive service install --profile work
+KEEPALIVE_PROFILE=work keepalive config show
+```
+
+It changes only the settings it names. `keepalive run` and `config show` take
+`--profile` too.
+
+### Control socket
+
 The control socket that `status`, `stop` and the other commands use lives
-in `keepalive/` under `$XDG_RUNTIME_DIR` (Linux), the user cache directory
-(macOS) or `%LOCALAPPDATA%` (Windows). `KEEPALIVE_RUNTIME_DIR` moves it. On
+in `keepalive/` under `$XDG_RUNTIME_DIR` (Linux; `/run/user/<uid>` when the
+variable is not set, as in cron jobs), the user cache directory (macOS) or
+`%LOCALAPPDATA%` (Windows). `KEEPALIVE_RUNTIME_DIR` moves it. If something
+deletes the socket, keepalive puts it back within 30 seconds. On
 macOS and Linux, if that directory already exists and other users can read
 it (such as `/tmp` on Linux), keepalive uses a private `keepalive-<uid>`
 directory inside it and leaves the directory's own permissions alone.
@@ -421,12 +480,16 @@ Headless output is one line per event:
   (`state`, `method`, `reason`, `hint`, `last_burst`, `idle`), `battery`
   (`percent`, `available`, `threshold`, `pause`: true when the threshold
   pauses rather than stops), `keep_display`, `power_hold`, `schedule`,
-  `in_window`, `next_change`, `watching`, `paused` (`""`, `"schedule"` or
-  `"battery"`: why nothing is held right now).
+  `in_window`, `next_change`, `watching`, `paused` (`""`, `"schedule"`,
+  `"battery"` or `"user"`: why nothing is held right now), `paused_until`
+  (when a pause by the user ends on its own).
 - `activity.state`: `off`, `waiting_idle`, `simulating`, `paused_user`,
   `paused_locked`, `degraded`.
 - `reason` on `stopping`/`stopped`: `user`, `duration`, `until`, `battery`,
   `signal`, `ipc`, `process_exited`, `command_exited`, `error`.
+
+A `snapshot` event with "paused" or "resumed" at the start of its `message` is
+the user pausing or resuming.
 
 `keepalive status --json` prints `{pid, version, origin, snapshot}`, and
 `keepalive doctor --json` the whole report.
@@ -436,7 +499,7 @@ Headless output is one line per event:
 | 0 | ended normally, including Ctrl+C and `keepalive stop` |
 | 1 | runtime error, e.g. nothing can keep the machine awake; `doctor`: a check failed |
 | 2 | usage error: a bad flag, value, schedule or process, or a mistyped command (with a suggestion) |
-| 3 | `status`, `stop`, `active`, `extend`: no keepalive is running |
+| 3 | `status`, `stop`, `pause`, `resume`, `active`, `extend`: no keepalive is running |
 | *n* | `keepalive run`: always the command's exit status (127 not found, 126 not executable) |
 
 `--notify` controls desktop notifications when keepalive stops on its own or
@@ -462,7 +525,8 @@ keepalive doctor --probe    # also move the pointer once and verify the idle res
 | Linux: the inhibitor is refused | logind's polkit rules refuse it outside a desktop session; run keepalive from the desktop. |
 | Windows: "Windows dropped the synthetic input" | An administrator window has focus; see [Windows](#windows). |
 | "another keepalive is already running" | `keepalive status`, `keepalive stop`, or start with `--replace`. |
-| doctor: the service is "restarting repeatedly" | Read its log: `~/Library/Logs/keepalive/service.log` on macOS, `journalctl --user -u keepalive.service` on Linux. |
+| doctor: the service is "restarting repeatedly" | Read its log: `~/Library/Logs/keepalive/service.log` on macOS, `journalctl --user -u keepalive.service` on Linux. Then `keepalive service restart`. |
+| "the running keepalive is an older version" | It was started before an update: `keepalive stop` and start it again, or `keepalive service restart`. |
 
 ## Logs
 

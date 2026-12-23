@@ -233,9 +233,13 @@ homebrew_casks:
       - man/keepalive-config-show.1
       - man/keepalive-doctor.1
       - man/keepalive-extend.1
+      - man/keepalive-pause.1
+      - man/keepalive-resume.1
       - man/keepalive-run.1
       - man/keepalive-service.1
       - man/keepalive-service-install.1
+      - man/keepalive-service-restart.1
+      - man/keepalive-service-start.1
       - man/keepalive-service-status.1
       - man/keepalive-service-uninstall.1
       - man/keepalive-status.1
