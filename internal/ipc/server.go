@@ -30,13 +30,13 @@ type Server struct {
 
 	mu        sync.Mutex
 	lock      *os.File
-	ln        net.Listener // replaced by repair
-	conns     map[net.Conn]struct{}
-	closing   bool          // shutdown started; no new connections are tracked
-	serving   bool          // Serve was called
-	released  bool          // Close finished
-	done      chan struct{} // closed by shutdown
-	serveDone chan struct{} // closed when Serve returns
+	ln        net.Listener      // replaced by repair
+	conns     map[net.Conn]bool // true while it streams events
+	closing   bool              // shutdown started; no new connections are tracked
+	serving   bool              // Serve was called
+	released  bool              // Close finished
+	done      chan struct{}     // closed by shutdown
+	serveDone chan struct{}     // closed when Serve returns
 	handlers  sync.WaitGroup
 	closeErr  error
 }
@@ -82,7 +82,7 @@ func Listen(info ServerInfo) (*Server, error) {
 		sockPath:  sock,
 		lock:      lock,
 		ln:        ln,
-		conns:     map[net.Conn]struct{}{},
+		conns:     map[net.Conn]bool{},
 		done:      make(chan struct{}),
 		serveDone: make(chan struct{}),
 	}, nil
@@ -312,8 +312,12 @@ func (s *Server) shutdown() {
 	s.closing = true
 	close(s.done)
 	s.ln.Close()
-	for conn := range s.conns {
-		conn.Close()
+	for conn, streams := range s.conns {
+		if streams { // it ends itself, after the last events
+			conn.SetWriteDeadline(time.Now().Add(drainTimeout))
+		} else {
+			conn.Close()
+		}
 	}
 }
 
@@ -329,8 +333,20 @@ func (s *Server) track(conn net.Conn) bool {
 	if s.closing {
 		return false
 	}
-	s.conns[conn] = struct{}{}
+	s.conns[conn] = false
 	s.handlers.Add(1)
+	return true
+}
+
+// streams keeps shutdown from closing conn before its last events are out;
+// false when the shutdown came first.
+func (s *Server) streams(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false
+	}
+	s.conns[conn] = true
 	return true
 }
 
@@ -450,7 +466,8 @@ func (s *Server) stream(conn net.Conn, c Controller) {
 	events, cancel := c.Subscribe()
 	defer cancel()
 	conn.SetReadDeadline(time.Time{})
-	if err := s.reply(conn, success()); err != nil {
+	// Marked before the reply: a client that has it gets the last events.
+	if !s.streams(conn) || s.reply(conn, success()) != nil {
 		return
 	}
 	gone := make(chan struct{})
@@ -463,6 +480,9 @@ func (s *Server) stream(conn net.Conn, c Controller) {
 		<-gone
 	}()
 	enc := encoder(conn)
+	send := func(ev session.Event) error {
+		return enc.Encode(wireEvent{V: ProtocolVersion, JSONEvent: output.NewJSONEvent(ev)})
+	}
 	for {
 		select {
 		case ev, ok := <-events:
@@ -470,13 +490,25 @@ func (s *Server) stream(conn net.Conn, c Controller) {
 				return
 			}
 			conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-			if err := enc.Encode(wireEvent{V: ProtocolVersion, JSONEvent: output.NewJSONEvent(ev)}); err != nil {
+			if send(ev) != nil {
 				return
 			}
 		case <-gone:
 			return
 		case <-s.done:
-			return
+			// The server closes as soon as the session has ended; what is
+			// still waiting says how it ended.
+			conn.SetWriteDeadline(time.Now().Add(drainTimeout))
+			for {
+				select {
+				case ev, ok := <-events:
+					if !ok || send(ev) != nil {
+						return
+					}
+				default:
+					return
+				}
+			}
 		}
 	}
 }

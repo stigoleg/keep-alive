@@ -69,6 +69,8 @@ const (
 
 	OriginService  = "service"
 	OriginTerminal = "terminal"
+	// OriginApp is the menu bar app, through "keepalive bridge".
+	OriginApp = "app"
 )
 
 // requestTimeout bounds reading a request on the server and a whole request
@@ -77,6 +79,9 @@ var requestTimeout = 5 * time.Second
 
 // writeTimeout bounds writing one reply or event.
 const writeTimeout = 5 * time.Second
+
+// drainTimeout bounds sending the last events when the server closes.
+const drainTimeout = 500 * time.Millisecond
 
 // Command names on the wire.
 const (
