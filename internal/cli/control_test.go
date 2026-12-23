@@ -255,6 +255,7 @@ func TestExtendErrors(t *testing.T) {
 	}
 	for _, args := range [][]string{{"extend"}, {"extend", "soon"}, {"extend", "30s"}, {"active", "maybe"},
 		{"extend", "--until"}, {"extend", "--until", "25:00"}, {"extend", "--until=17:00", "1h"}, {"extend", "1h", "2h"},
+		{"extend", "-1h", "2h"}, {"extend", "--until", "17:00", "-5m"}, {"extend", "--nope", "1h"},
 		{"pause", "soon"}, {"pause", "1h", "2h"}, {"resume", "now"}, {"status", "--short", "--json"}} {
 		ta := newTestApp(t)
 		if code := ta.run(args...); code != ExitUsage {
@@ -519,13 +520,13 @@ func TestExtendSetsAnEnd(t *testing.T) {
 	at := time.Now().Add(3 * time.Hour)
 	clock := at.Format("15:04")
 	want := time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), 0, 0, at.Location()).UTC().Format(time.RFC3339)
-	for _, args := range [][]string{{"--until", clock}, {"--until=" + clock}, {"-c", clock}} {
+	for _, args := range [][]string{{"--until", clock}, {"--until=" + clock}, {"-c", clock}, {"--clock", clock}} {
 		ta.stdout.Reset()
 		if code := ta.run(append([]string{"extend"}, args...)...); code != ExitOK || !strings.Contains(ta.stdout.String(), clock) {
 			t.Fatalf("%v: exit %d, %q, %q", args, code, ta.stdout, ta.stderr)
 		}
 	}
-	if got, all := strings.Join(f.recorded(), ","), "extend 1h0m0s"+strings.Repeat(",end "+want, 3); got != all {
+	if got, all := strings.Join(f.recorded(), ","), "extend 1h0m0s"+strings.Repeat(",end "+want, 4); got != all {
 		t.Fatalf("calls %s, want %s", got, all)
 	}
 }
@@ -571,6 +572,29 @@ func TestPauseWithoutASession(t *testing.T) {
 		ta := newTestApp(t)
 		if code := ta.run(args...); code != ExitFailure || !strings.Contains(ta.stderr.String(), "no session is running") {
 			t.Fatalf("%v: exit %d, %q", args, code, ta.stderr)
+		}
+	}
+}
+
+// TestExtendWithGlobalFlags: extend reads its own arguments, and flags of
+// the whole program may stand before or after it.
+func TestExtendWithGlobalFlags(t *testing.T) {
+	f := startInstanceFrom(t, timedSnap(), ipc.OriginTerminal)
+	for _, args := range [][]string{
+		{"--config", "x.toml", "extend", "-5m"}, {"extend", "--config=x.toml", "5m"}, {"extend", "5m", "--config", "x.toml"}, {"extend", "--", "-5m"},
+	} {
+		ta := newTestApp(t)
+		if code := ta.run(args...); code != ExitOK {
+			t.Errorf("%v: exit %d, %q", args, code, ta.stderr)
+		}
+	}
+	if got := strings.Join(f.recorded(), ","); got != "extend -5m0s,extend 5m0s,extend 5m0s,extend -5m0s" {
+		t.Fatalf("calls %s", got)
+	}
+	for _, args := range [][]string{{"extend", "-h"}, {"extend", "--help"}, {"--config", "x.toml", "extend", "--help"}} {
+		ta := newTestApp(t)
+		if code := ta.run(args...); code != ExitOK || !strings.Contains(ta.stdout.String(), "--until string") {
+			t.Errorf("%v: exit %d, %q", args, code, ta.stdout)
 		}
 	}
 }

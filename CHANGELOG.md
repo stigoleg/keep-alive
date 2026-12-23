@@ -31,7 +31,7 @@ All notable changes to keepalive. Releases before 2.0.0 are described on the
   `duration`, `schedule` and `battery` apply to it only as flags.
 - Activity simulation waits for input events instead of checking 200 times a
   second on macOS and Windows, and checks the screen lock less often while you
-  work. The interactive UI wakes up a quarter as often.
+  work. The interactive UI wakes up about a third as often.
 - The macOS battery is read directly instead of starting `pmset` every 30
   seconds, and `--while` checks only the processes it found.
 - `keepalive stop` and `--replace` say so when they stop the login service,
@@ -55,6 +55,7 @@ All notable changes to keepalive. Releases before 2.0.0 are described on the
   at login, instead of ending.
 - Windows: installing the service again always ends the old one, also when
   Windows is not in English.
+- `extend` accepts `--config` and other global flags instead of failing.
 - Logging continues when the old log file cannot be rotated.
 - `service install` no longer stores `--json`, and the config template shows
   the real default of `active_idle` (3m).

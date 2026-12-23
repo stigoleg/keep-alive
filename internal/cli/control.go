@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/stigoleg/keep-alive/v2/internal/cli/output"
 	"github.com/stigoleg/keep-alive/v2/internal/config"
@@ -253,16 +254,12 @@ The login service has no end; "keepalive pause" pauses it.`,
 		Example: `  keepalive extend 30m
   keepalive extend -15m
   keepalive extend --until 17:00`,
-		// Flag parsing would read "-15m" as flags.
-		DisableFlagParsing: true,
+		DisableFlagParsing: true, // see extendArgs
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 && args[0] == "--" {
-				args = args[1:]
-			}
-			if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+			d, until, err := a.extendArgs(cmd, args)
+			if help, _ := cmd.Flags().GetBool("help"); help {
 				return cmd.Help()
 			}
-			d, until, err := a.extendArgs(args)
 			if err != nil {
 				return err
 			}
@@ -308,8 +305,13 @@ The login service has no end; "keepalive pause" pauses it.`,
 			return nil
 		},
 	}
-	// Read by extendArgs; here for the help, the man page and completion.
 	cmd.Flags().StringP("until", "c", "", "end at this time (HH:MM) instead")
+	cmd.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
+		if name == "clock" { // its name when starting a session
+			name = "until"
+		}
+		return pflag.NormalizedName(name)
+	})
 	return cmd
 }
 
@@ -319,37 +321,39 @@ func errNoSession() error {
 }
 
 // extendArgs reads the arguments of extend: how far to move the end, or the
-// time to move it to.
-func (a *App) extendArgs(args []string) (time.Duration, time.Time, error) {
+// time to move it to. Negative durations are set aside before the flags are
+// parsed, which would read "-15m" as flags.
+func (a *App) extendArgs(cmd *cobra.Command, args []string) (d time.Duration, until time.Time, err error) {
 	const example = `e.g. "keepalive extend 30m", "keepalive extend -15m" or "keepalive extend --until 17:00"`
-	fail := func(err error, hint string) (time.Duration, time.Time, error) {
-		return 0, time.Time{}, usageErr(err, hint)
-	}
-	if len(args) == 0 {
-		return fail(errors.New("extend needs a duration or --until"), example)
-	}
-	name, value, inline := strings.Cut(args[0], "=")
-	if name == "--until" || name == "--clock" || name == "-c" {
-		switch {
-		case !inline && len(args) == 2:
-			value = args[1]
-		case !inline || len(args) != 1:
-			return fail(fmt.Errorf("%s needs one time", name), example)
+	var durations, rest []string
+	for _, arg := range args {
+		if len(arg) > 1 && arg[0] == '-' && (arg[1] == '.' || arg[1] >= '0' && arg[1] <= '9') {
+			durations = append(durations, arg)
+		} else {
+			rest = append(rest, arg)
 		}
-		t, err := util.NextClockTime(value, a.Now())
-		if err != nil {
-			return fail(fmt.Errorf("%s: %w", name, err), "")
+	}
+	cmd.DisableFlagParsing = false
+	if err := cmd.ParseFlags(rest); err != nil {
+		return 0, until, cmd.FlagErrorFunc()(cmd, err)
+	}
+	durations = append(durations, cmd.Flags().Args()...)
+	clock := cmd.Flags().Lookup("until")
+	switch {
+	case clock.Changed && len(durations) > 0:
+		return 0, until, usageErr(errors.New("extend needs a duration or --until, not both"), example)
+	case clock.Changed:
+		if until, err = util.NextClockTime(clock.Value.String(), a.Now()); err != nil {
+			return 0, until, usageErr(fmt.Errorf("--until: %w", err), "")
 		}
-		return 0, t, nil
+		return 0, until, nil
+	case len(durations) != 1:
+		return 0, until, usageErr(errors.New("extend needs one duration or --until"), example)
 	}
-	if len(args) != 1 {
-		return fail(errors.New("extend needs one duration"), example)
+	if d, err = parseExtend(durations[0]); err != nil {
+		return 0, until, usageErr(err, `use minutes ("30") or a duration ("1h", "-15m")`)
 	}
-	d, err := parseExtend(args[0])
-	if err != nil {
-		return fail(err, `use minutes ("30") or a duration ("1h", "-15m")`)
-	}
-	return d, time.Time{}, nil
+	return d, until, nil
 }
 
 // parseExtend reads "30", "1h", "+15m" or "-15m".
