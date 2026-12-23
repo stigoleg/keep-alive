@@ -80,9 +80,11 @@ func RemoveProfile(path, name string) error {
 // editFile runs edit on the lines of the file at path, and on the decoded
 // document it is to become, and writes the lines if they say the same.
 func editFile(path string, edit func(f *lines, want map[string]any) error) error {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		path = real // replace the file, not a link to it
-	}
+	path = realPath(path)
+	return locked(path, func() error { return editLocked(path, edit) })
+}
+
+func editLocked(path string, edit func(f *lines, want map[string]any) error) error {
 	mode := fs.FileMode(0o600)
 	old, err := os.ReadFile(path)
 	switch {
@@ -121,9 +123,6 @@ func editFile(path string, edit func(f *lines, want map[string]any) error) error
 // replaceFile writes the file next to path and moves it there, so a crash or
 // a full disk never leaves half a config file.
 func replaceFile(path string, data []byte, mode fs.FileMode) (err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.toml")
 	if err != nil {
 		return err

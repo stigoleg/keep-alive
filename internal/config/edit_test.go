@@ -2,9 +2,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -160,6 +162,26 @@ func TestRemoveProfile(t *testing.T) {
 	}
 	if err := RemoveProfile(path, "trip"); err == nil {
 		t.Error("removed twice")
+	}
+}
+
+// Two edits at the same time, as from the app and a terminal, both count.
+func TestEditsAtTheSameTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "config.toml")
+	const n = 30
+	errs := make(chan error, n)
+	for i := range n {
+		go func() {
+			errs <- Edit(path, fmt.Sprintf("p%d", i), []Change{{Key: "battery", Value: strconv.Itoa(i + 1)}})
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := ProfileNames(path); len(got) != n {
+		t.Errorf("%d of %d edits are in the file", len(got), n)
 	}
 }
 
