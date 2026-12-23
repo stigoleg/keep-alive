@@ -117,3 +117,25 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 		t.Errorf("%s mode = %o, want %o", path, got, want)
 	}
 }
+
+// TestLogWithoutRotation: when the old log cannot be moved away the new
+// lines still arrive.
+func TestLogWithoutRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keepalive.log")
+	if err := os.WriteFile(path, make([]byte, MaxSize+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A directory that is not empty cannot be replaced by a file.
+	if err := os.MkdirAll(filepath.Join(path+".1", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, closeFn, err := Setup(Options{Enabled: true, Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slog.Info("still logging")
+	closeFn()
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "still logging") {
+		t.Fatalf("log not appended to: %d bytes, %v", len(data), err)
+	}
+}

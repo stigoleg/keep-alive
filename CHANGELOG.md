@@ -3,6 +3,63 @@
 All notable changes to keepalive. Releases before 2.0.0 are described on the
 [GitHub releases page](https://github.com/stigoleg/keep-alive/releases).
 
+## [2.1.0] - Unreleased
+
+### Added
+
+- **Pause and resume.** `keepalive pause 1h` lets the machine sleep for a
+  while and `keepalive resume` ends that early; in the dashboard, press `p`.
+  A session with an end still ends on time.
+- **Change the end.** `keepalive extend --until 17:00` moves the end to a
+  time. `extend 30m` and `+` in the dashboard now also give a session without
+  an end one. The login service has no end and refuses; pause it instead.
+- **Status at a glance.** The terminal's title shows the time left while the
+  interactive UI is open, and `keepalive status --short` prints one line for a
+  prompt or a status bar.
+- **Profiles.** `[profiles.work]` in the config file is a named set of
+  settings, used with `--profile work` or `KEEPALIVE_PROFILE`, also by
+  `service install`, `run` and `config show`.
+- `keepalive service start` and `service restart` keep the flags the service
+  was installed with. Hints used to say to install again, which lost them.
+- The interactive UI follows the terminal's width up to 100 columns, with two
+  columns from 88, and the activity graph shows a longer history.
+
+### Changed
+
+- `keepalive run` always runs the command. A low or missing battery, a broken
+  config file, an unset home directory or an unwritable log are now warnings.
+  `duration`, `schedule` and `battery` apply to it only as flags.
+- Activity simulation waits for input events instead of checking 200 times a
+  second on macOS and Windows, and checks the screen lock less often while you
+  work. The interactive UI wakes up about a third as often.
+- The macOS battery is read directly instead of starting `pmset` every 30
+  seconds, and `--while` checks only the processes it found.
+- `keepalive stop` and `--replace` say so when they stop the login service,
+  which then stays stopped until the next login or `service start`.
+- `config init --force` keeps the old file as `config.toml.bak`.
+- JSON snapshots gain `paused_until`, and `paused` can be `"user"`.
+
+### Fixed
+
+- A short interruption of input monitoring (docking, heavy load) no longer
+  reports activity simulation as not working and pauses it for minutes: it
+  retries within seconds and reports only repeated failures.
+- Linux: a desktop service that does not answer no longer freezes the session,
+  `status` and `stop`; every call has a five-second limit.
+- Linux: when an input method cannot be prepared, the next one is tried, and
+  Ctrl+C in a wrapped command no longer ends `xinput`.
+- Work hours follow the system's time zone after travel (macOS and Linux).
+- The control socket comes back when something deletes it, and `status` and
+  `stop` find it when `XDG_RUNTIME_DIR` is not set, as in cron jobs.
+- The login service keeps trying when the desktop or the battery is not ready
+  at login, instead of ending.
+- Windows: installing the service again always ends the old one, also when
+  Windows is not in English.
+- `extend` accepts `--config` and other global flags instead of failing.
+- Logging continues when the old log file cannot be rotated.
+- `service install` no longer stores `--json`, and the config template shows
+  the real default of `active_idle` (3m).
+
 ## [2.0.1] - 2026-10-27
 
 ### Fixed

@@ -103,11 +103,30 @@ func (s *Session) SetActive(on bool) {
 	s.do(func(l *loop) { l.setActive(on) })
 }
 
-// Extend moves the end of a timed session by d. A negative d shortens it but
-// never below one minute from now. Indefinite sessions ignore it with a
-// warning event. It is a no-op outside Run.
+// Extend moves the end of the session by d; a session without an end then
+// ends d from now. A negative d shortens it but never below one minute from
+// now, and a session without an end ignores it with a warning event. It is a
+// no-op outside Run.
 func (s *Session) Extend(d time.Duration) {
 	s.do(func(l *loop) { l.extend(d) })
+}
+
+// SetEnd makes the session end at t, whether or not it had an end, but never
+// within one minute from now. It is a no-op outside Run.
+func (s *Session) SetEnd(t time.Time) {
+	s.do(func(l *loop) { l.setEnd(t, ModeUntil) })
+}
+
+// Pause releases the power hold and stops simulating activity for d, or
+// until Resume when d is not positive. Pausing again replaces the earlier
+// pause. The session still ends at its end time. It is a no-op outside Run.
+func (s *Session) Pause(d time.Duration) {
+	s.do(func(l *loop) { l.pauseUser(d) })
+}
+
+// Resume ends a Pause. It is a no-op without one and outside Run.
+func (s *Session) Resume() {
+	s.do(func(l *loop) { l.resumeUser() })
 }
 
 // Stop ends the session with reason r (ReasonUser when empty). Only the first
@@ -196,6 +215,7 @@ type loop struct {
 	powerLost    <-chan error // the hold's power.Watcher channel; nil when not watched
 	powerRetry   clock.Timer  // armed while the hold is lost
 	powerRetries int          // re-acquire attempts since the loss
+	powerNotify  int          // the failed attempt that is worth a notification
 
 	batteryBusy    bool
 	batteryFailing bool
@@ -210,6 +230,8 @@ type loop struct {
 	inWindow   bool        // inside the schedule (always true without one)
 	schedTimer clock.Timer // fires at the next schedule change
 	batteryLow bool        // paused by the battery (Config.BatteryPause)
+	userPaused bool        // paused by Pause; Snapshot.PausedUntil is its end
+	pauseTimer clock.Timer // fires at PausedUntil
 
 	watchExit   <-chan proc.Exit
 	cancelWatch context.CancelFunc
@@ -241,18 +263,22 @@ func (l *loop) run() Result {
 	if err := l.startWatch(); err != nil {
 		return l.finish(ReasonError, err)
 	}
-	l.inWindow = cfg.Schedule == nil || cfg.Schedule.In(l.clk.Now())
+	l.inWindow = cfg.Schedule == nil || cfg.Schedule.In(l.local(l.clk.Now()))
+	var powerErr error
 	if l.awake() {
 		hold, err := l.s.deps.Power.Acquire(l.ctx, l.powerOptions())
-		if err != nil {
-			if l.ctx.Err() != nil {
-				return l.finish(ReasonSignal, nil)
-			}
+		switch {
+		case err == nil:
+			l.hold = hold
+			l.watchPower()
+			l.snap.PowerHold = hold.Describe()
+		case l.ctx.Err() != nil:
+			return l.finish(ReasonSignal, nil)
+		case !cfg.RetryPower:
 			return l.finish(ReasonError, fmt.Errorf("keep the system awake: %w", err))
+		default:
+			powerErr = err
 		}
-		l.hold = hold
-		l.watchPower()
-		l.snap.PowerHold = hold.Describe()
 	}
 	// Session times are wall-clock times (Round(0) drops the monotonic
 	// reading): the monotonic clock stops while the machine sleeps, so a
@@ -262,7 +288,7 @@ func (l *loop) run() Result {
 	l.snap.StartedAt = now
 	l.snap.Running = true
 	l.snap.InWindow = l.inWindow
-	l.armSchedule(now)
+	l.armSchedule(l.local(now))
 	if cfg.Duration > 0 {
 		l.snap.EndsAt = now.Add(cfg.Duration)
 	}
@@ -278,6 +304,9 @@ func (l *loop) run() Result {
 	l.emit(EventStarted, "", "")
 	for _, w := range cfg.StartWarnings {
 		l.emit(EventWarning, "", w)
+	}
+	if powerErr != nil {
+		l.powerFailed(powerErr)
 	}
 
 	if !l.snap.EndsAt.IsZero() && !now.Before(l.snap.EndsAt) {
@@ -310,9 +339,12 @@ func (l *loop) loop() Result {
 				return l.stop(l.timedReason(), nil)
 			}
 			l.checkSchedule()
+			l.checkPause()
 			l.emit(EventSnapshot, "", "")
 		case <-timerC(l.schedTimer):
 			l.checkSchedule()
+		case <-timerC(l.pauseTimer):
+			l.checkPause()
 		case ex, ok := <-l.watchExit:
 			if !ok {
 				l.watchExit = nil
@@ -374,6 +406,9 @@ func (l *loop) stop(reason Reason, err error) Result {
 	}
 	if l.schedTimer != nil {
 		l.schedTimer.Stop()
+	}
+	if l.pauseTimer != nil {
+		l.pauseTimer.Stop()
 	}
 	l.stopActivity()
 	l.waitForActivity()
@@ -463,11 +498,15 @@ func (l *loop) warn(msg string) {
 // ---- runtime controls ----
 
 func (l *loop) extend(d time.Duration) {
+	now := l.clk.Now().Round(0) // wall clock; see run
 	if l.snap.EndsAt.IsZero() {
-		l.warn("extend ignored: the session has no end time")
+		if d <= 0 {
+			l.warn("extend ignored: the session has no end time to shorten")
+			return
+		}
+		l.setEnd(now.Add(d), ModeDuration)
 		return
 	}
-	now := l.clk.Now().Round(0) // wall clock; see run
 	end := l.snap.EndsAt.Add(d)
 	if d < 0 {
 		if floor := now.Add(MinRemainingAfterShorten); end.Before(floor) {
@@ -477,8 +516,27 @@ func (l *loop) extend(d time.Duration) {
 			end = l.snap.EndsAt
 		}
 	}
+	l.moveEnd(now, end)
+}
+
+func (l *loop) setEnd(t time.Time, mode Mode) {
+	now := l.clk.Now().Round(0) // wall clock; see run
+	end := t.Round(0)
+	if floor := now.Add(MinRemainingAfterShorten); end.Before(floor) {
+		end = floor
+	}
+	l.snap.Mode = mode
+	l.moveEnd(now, end)
+}
+
+func (l *loop) moveEnd(now, end time.Time) {
 	l.snap.EndsAt = end
-	l.deadline.Reset(end.Sub(now))
+	if l.deadline == nil {
+		l.deadline = l.clk.NewTimer(end.Sub(now))
+	} else {
+		l.deadline.Reset(end.Sub(now))
+	}
+	slog.Info("session: end time changed", "ends_at", end)
 	l.emit(EventSnapshot, "", "")
 }
 
@@ -624,9 +682,18 @@ func (l *loop) watchPower() {
 // until a new one replaces it) and starts re-acquiring.
 func (l *loop) handlePowerLost(err error) {
 	l.powerLost = nil
-	l.powerRetries = 0
+	l.powerRetries, l.powerNotify = 0, 1
 	l.snap.PowerHold = ""
 	l.warn(fmt.Sprintf("power hold lost (%v); re-acquiring", err))
+	l.schedulePowerRetry()
+}
+
+// powerFailed starts retrying a hold that could not be taken when the
+// session or its work hours started. Right after login or waking up the
+// desktop may need a few seconds, so the user hears of it later.
+func (l *loop) powerFailed(err error) {
+	l.warn(fmt.Sprintf("could not keep the system awake (%v); retrying", err))
+	l.powerRetries, l.powerNotify = 0, 3
 	l.schedulePowerRetry()
 }
 
@@ -647,9 +714,12 @@ func (l *loop) reacquirePower() {
 	hold, err := l.s.deps.Power.Acquire(l.ctx, l.powerOptions())
 	if err != nil {
 		slog.Warn("session: re-acquiring the power hold failed", "attempt", l.powerRetries, "err", err)
-		if l.powerRetries == 1 {
-			l.notify(notifyPower, "Keep-Alive: cannot keep the system awake",
-				fmt.Sprintf("the sleep prevention was lost and could not be restored (%v); still retrying", err))
+		if l.powerRetries == l.powerNotify {
+			what := "the sleep prevention was lost and could not be restored"
+			if l.powerNotify > 1 {
+				what = "sleep could not be prevented"
+			}
+			l.notify(notifyPower, "Keep-Alive: cannot keep the system awake", fmt.Sprintf("%s (%v); still retrying", what, err))
 		}
 		l.schedulePowerRetry()
 		return

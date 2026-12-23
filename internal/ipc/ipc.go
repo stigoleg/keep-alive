@@ -8,9 +8,10 @@
 // both in one directory:
 //
 //   - $KEEPALIVE_RUNTIME_DIR when set;
-//   - unix: $XDG_RUNTIME_DIR/keepalive, else <user cache dir>/keepalive, else
-//     /tmp/keepalive-<uid> when that path would exceed the socket path limit
-//     (104 bytes on macOS, 108 on Linux);
+//   - unix: $XDG_RUNTIME_DIR/keepalive (Linux: /run/user/<uid>/keepalive when
+//     the variable is not set but the directory exists), else <user cache
+//     dir>/keepalive, else /tmp/keepalive-<uid> when that path would exceed
+//     the socket path limit (104 bytes on macOS, 108 on Linux);
 //   - windows: %LOCALAPPDATA%\keepalive.
 //
 // The directory is created with mode 0700 and must be a real directory owned
@@ -20,6 +21,8 @@
 // the path are resolved first, the same way by the server and every client
 // ($KEEPALIVE_RUNTIME_DIR=/tmp on macOS is /private/tmp/keepalive-<uid>);
 // only a directory keepalive names itself may not be a symlink.
+//
+// The running instance puts both files back when they are deleted.
 //
 // # Protocol
 //
@@ -81,6 +84,9 @@ const (
 	cmdStop      = "stop"
 	cmdSetActive = "set_active"
 	cmdExtend    = "extend"
+	cmdSetEnd    = "set_end"
+	cmdPause     = "pause"
+	cmdResume    = "resume"
 	cmdSubscribe = "subscribe"
 )
 
@@ -109,12 +115,23 @@ type RemoteError struct{ Message string }
 
 func (e *RemoteError) Error() string { return "keepalive instance: " + e.Message }
 
+// ErrUnsupported means the running instance is an older version that does not
+// know the command.
+var ErrUnsupported = errors.New("the running keepalive is an older version that cannot do this")
+
+// unknownCommand starts the error an instance answers a command with that it
+// does not know; versions since 2.0.0 use these words.
+const unknownCommand = "unknown command "
+
 // Controller is what the server drives; *session.Session implements it.
 type Controller interface {
 	Snapshot() session.Snapshot
 	Stop(session.Reason)
 	SetActive(bool)
 	Extend(time.Duration)
+	SetEnd(time.Time)
+	Pause(time.Duration)
+	Resume()
 	Subscribe() (<-chan session.Event, func())
 }
 
@@ -154,10 +171,11 @@ type Event struct {
 }
 
 type request struct {
-	V       int    `json:"v"`
-	Cmd     string `json:"cmd"`
-	Active  *bool  `json:"active,omitempty"`
-	Seconds *int64 `json:"seconds,omitempty"`
+	V       int        `json:"v"`
+	Cmd     string     `json:"cmd"`
+	Active  *bool      `json:"active,omitempty"`
+	Seconds *int64     `json:"seconds,omitempty"`
+	Until   *time.Time `json:"until,omitempty"`
 }
 
 type response struct {
@@ -181,8 +199,8 @@ func failure(format string, a ...any) response {
 
 func success() response { return response{V: ProtocolVersion, OK: true} }
 
-// maxExtendSeconds keeps seconds*time.Second inside time.Duration.
-const maxExtendSeconds = int64(1<<63-1) / int64(time.Second)
+// maxSeconds keeps seconds*time.Second inside time.Duration.
+const maxSeconds = int64(1<<63-1) / int64(time.Second)
 
 func decodeRequest(line []byte) (request, error) {
 	var req request
@@ -193,7 +211,7 @@ func decodeRequest(line []byte) (request, error) {
 		return req, fmt.Errorf("unsupported protocol version %d (this instance speaks %d)", req.V, ProtocolVersion)
 	}
 	switch req.Cmd {
-	case cmdStatus, cmdStop, cmdSubscribe:
+	case cmdStatus, cmdStop, cmdSubscribe, cmdResume:
 	case cmdSetActive:
 		if req.Active == nil {
 			return req, fmt.Errorf(`%s needs "active": true or false`, cmdSetActive)
@@ -202,11 +220,19 @@ func decodeRequest(line []byte) (request, error) {
 		if req.Seconds == nil {
 			return req, fmt.Errorf(`%s needs "seconds"`, cmdExtend)
 		}
-		if s := *req.Seconds; s > maxExtendSeconds || s < -maxExtendSeconds {
-			return req, fmt.Errorf("seconds %d out of range", s)
+	case cmdSetEnd:
+		if req.Until == nil {
+			return req, fmt.Errorf(`%s needs "until": an RFC 3339 time`, cmdSetEnd)
+		}
+	case cmdPause: // without "seconds" until resume
+		if req.Seconds != nil && *req.Seconds <= 0 {
+			return req, fmt.Errorf(`"seconds" of %s must be positive`, cmdPause)
 		}
 	default:
-		return req, fmt.Errorf("unknown command %q", req.Cmd)
+		return req, fmt.Errorf(unknownCommand+"%q", req.Cmd)
+	}
+	if req.Seconds != nil && (*req.Seconds > maxSeconds || *req.Seconds < -maxSeconds) {
+		return req, fmt.Errorf("seconds %d out of range", *req.Seconds)
 	}
 	return req, nil
 }

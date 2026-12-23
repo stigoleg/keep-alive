@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,5 +30,22 @@ func TestRunWithoutPowerStillRunsTheCommand(t *testing.T) {
 	}
 	if strings.Contains(errOut, "error") {
 		t.Fatalf("stderr reports an error: %q", errOut)
+	}
+}
+
+func TestRunWithoutLogStillRunsTheCommand(t *testing.T) {
+	ta := newTestApp(t)
+	ta.runChild = nil // the real keepalive run
+	ta.newPower = func() power.Inhibitor { return failingPower{} }
+	ta.Notifier = &recordingNotifier{}
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := ta.run("run", "--log", "--log-file", filepath.Join(blocked, "x.log"), "--", "sh", "-c", "echo ran; exit 3"); code != 3 {
+		t.Fatalf("exit %d, want the command's 3 (stderr %q)", code, ta.stderr)
+	}
+	if ta.stdout.String() != "ran\n" || !strings.Contains(ta.stderr.String(), "cannot write the log file") {
+		t.Fatalf("stdout %q, stderr %q", ta.stdout, ta.stderr)
 	}
 }

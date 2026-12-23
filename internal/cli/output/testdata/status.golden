@@ -4,6 +4,13 @@ keepalive 2.0.0 · pid 4242 · started in a terminal at 10:02
   power       caffeinate -dims
   battery     80% · stops at 20%
 --
+keepalive 2.0.0 · pid 4242 · started in a terminal at 10:02
+  session     1h12m left (until 12:02); keeps the system and display awake
+  paused      until 11:20 (30m left)
+  activity    on; resumes after the pause
+  power       released while paused
+  battery     80% · stops at 20%
+--
 keepalive 2.0.0 · pid 4242 · started by the login service at 10:02
   session     until stopped (running for 48m); keeps the system and display awake
   work hours  Mon-Fri 08:00-16:00 · paused until Mon 08:00

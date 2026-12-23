@@ -65,6 +65,8 @@ func (f *fixtureCtrl) Snapshot() (session.Snapshot, error) { return f.snap, nil 
 func (f *fixtureCtrl) Events() <-chan session.Event        { return nil }
 func (f *fixtureCtrl) SetActive(bool) error                { return nil }
 func (f *fixtureCtrl) Extend(time.Duration) error          { return nil }
+func (f *fixtureCtrl) Pause() error                        { return nil }
+func (f *fixtureCtrl) Resume() error                       { return nil }
 func (f *fixtureCtrl) Stop() error                         { return nil }
 func (f *fixtureCtrl) Close() error                        { return nil }
 func (f *fixtureCtrl) Attached() *Instance                 { return f.inst }
@@ -277,6 +279,18 @@ func Fixtures() []Fixture {
 			s := indefiniteFixture(activity.Status{State: activity.StateOff})()
 			s.Battery = session.Battery{Percent: 18, Available: true, Threshold: 20, Pause: true}
 			s.PowerHold, s.Paused = "", session.PauseBattery
+			return s
+		}),
+		// keepalive pause 1h, in a session that ends later.
+		dashFixture("dash_paused_until", func() session.Snapshot {
+			s := fixtureFull()
+			s.Activity, s.PowerHold = activity.Status{State: activity.StateOff}, ""
+			s.Paused, s.PausedUntil = session.PauseUser, fixtureNow.Add(47*time.Minute)
+			return s
+		}),
+		dashFixture("dash_paused", func() session.Snapshot {
+			s := indefiniteFixture(activity.Status{State: activity.StateOff})()
+			s.PowerHold, s.Paused = "", session.PauseUser
 			return s
 		}),
 		// Activity is on, but the simulator has not reported its first state.

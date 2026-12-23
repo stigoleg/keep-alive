@@ -45,6 +45,32 @@ func (m *launchd) Install(spec Spec) error {
 	if err := writeFile(m.path(), plist(spec), 0o644); err != nil {
 		return err
 	}
+	return m.load()
+}
+
+func (m *launchd) Start() error {
+	if !exists(m.path()) {
+		return ErrNotInstalled
+	}
+	if !m.loaded() {
+		return m.load()
+	}
+	if _, err := m.run.Run("launchctl", "kickstart", m.target()); err != nil {
+		return hinted(err, fmt.Sprintf(`inspect the job with "launchctl print %s"`, m.target()))
+	}
+	return nil
+}
+
+func (m *launchd) Restart() error {
+	if !exists(m.path()) {
+		return ErrNotInstalled
+	}
+	return m.load()
+}
+
+// load loads the plist file afresh, which starts the job (RunAtLoad); a job
+// that is loaded already is ended first.
+func (m *launchd) load() error {
 	if m.loaded() {
 		if _, err := m.run.Run("launchctl", "bootout", m.target()); err != nil {
 			return hinted(err, fmt.Sprintf(`stop the old job with "launchctl bootout %s" and try again`, m.target()))
@@ -87,7 +113,7 @@ func (m *launchd) Status() (State, error) {
 	out, err := m.print()
 	if err != nil {
 		if st.Installed {
-			st.Detail = `installed but not loaded (it loads at next login, or run "keepalive service install" again)`
+			st.Detail = `installed but not loaded (it loads at next login, or run "keepalive service start")`
 		} else {
 			st.Detail = "not installed"
 		}
@@ -116,7 +142,7 @@ func (m *launchd) Status() (State, error) {
 
 // launchdRestarts is how often launchd restarted the job: every run after
 // the first, as long as the last one failed (launchd only restarts it after
-// a failed exit; "keepalive service install" loads it afresh).
+// a failed exit; "keepalive service restart" loads it afresh).
 func launchdRestarts(info map[string]string) int {
 	runs, err := strconv.Atoi(info["runs"])
 	if err != nil || runs < 2 {

@@ -42,6 +42,13 @@ func StatusText(st StatusInfo, now time.Time) string {
 		return b.String()
 	}
 	row("session", sessionLine(snap, now))
+	paused := session.Pause(snap.Paused)
+	if paused == "" && !snap.InWindow {
+		paused = session.PauseSchedule // 2.0 instances
+	}
+	if paused == session.PauseUser {
+		row("paused", pausedLine(snap, now))
+	}
 	if snap.Schedule != "" {
 		row("work hours", scheduleLine(snap, now))
 	}
@@ -57,9 +64,11 @@ func StatusText(st StatusInfo, now time.Time) string {
 	switch {
 	case !snap.Active:
 		row("activity", "off")
-	case !snap.InWindow:
+	case paused == session.PauseUser:
+		row("activity", "on; resumes after the pause")
+	case paused == session.PauseSchedule:
 		row("activity", "on; resumes with the work hours")
-	case snap.Paused == string(session.PauseBattery):
+	case paused == session.PauseBattery:
 		row("activity", "on; resumes when the battery recovers")
 	default:
 		row("activity", ActivityText(act, false))
@@ -68,9 +77,11 @@ func StatusText(st StatusInfo, now time.Time) string {
 		}
 	}
 	switch {
-	case !snap.InWindow:
+	case paused == session.PauseUser:
+		row("power", "released while paused")
+	case paused == session.PauseSchedule:
 		row("power", "released while outside the work hours")
-	case snap.Paused == string(session.PauseBattery):
+	case paused == session.PauseBattery:
 		row("power", "released while the battery is low")
 	case snap.PowerHold == "":
 		row("power", "lost; re-acquiring")
@@ -93,6 +104,63 @@ func StatusText(st StatusInfo, now time.Time) string {
 		row("battery", v)
 	}
 	return b.String()
+}
+
+// pausedLine is when the user's pause ends.
+func pausedLine(snap JSONSnapshot, now time.Time) string {
+	until, ok := parseTime(snap.PausedUntil)
+	if !ok {
+		return `until "keepalive resume"`
+	}
+	return fmt.Sprintf("until %s (%s left)", session.ClockText(now.Local(), until.Local()), FormatDuration(until.Sub(now)))
+}
+
+// ShortStatus is the state in a few words, for a prompt or a status bar:
+//
+//	awake, 1h12m left (until 17:00)
+//	awake until stopped
+//	paused until 15:30
+//	paused outside the work hours until Mon 08:00
+//	paused, battery low
+//	not keeping awake, power hold lost
+//	nothing running (the interactive UI is open)
+func ShortStatus(st StatusInfo, now time.Time) string {
+	snap := st.Snapshot
+	at := func(s *string) string {
+		if t, ok := parseTime(s); ok {
+			return " until " + session.ClockText(now.Local(), t.Local())
+		}
+		return ""
+	}
+	switch paused := session.Pause(snap.Paused); {
+	case !snap.Running:
+		return "nothing running (the interactive UI is open)"
+	case paused == session.PauseUser:
+		return "paused" + at(snap.PausedUntil)
+	case !snap.InWindow:
+		return "paused outside the work hours" + at(snap.NextChange)
+	case paused == session.PauseBattery:
+		return "paused, battery low"
+	case snap.PowerHold == "":
+		return "not keeping awake, power hold lost"
+	}
+	s := "awake until stopped"
+	switch {
+	case snap.EndsAt != nil && snap.Remaining != nil:
+		s = fmt.Sprintf("awake, %s left (%s)", FormatDuration(time.Duration(*snap.Remaining)*time.Second), strings.TrimSpace(at(snap.EndsAt)))
+	case snap.Watching != "":
+		verb := "runs"
+		if session.WatchingSeveral(snap.Watching) {
+			verb = "run"
+		}
+		s = fmt.Sprintf("awake while %s %s", snap.Watching, verb)
+	case snap.Schedule != "" && snap.NextChange != nil:
+		s = "awake" + at(snap.NextChange)
+	}
+	if snap.Active && snap.Activity.State == string(activity.StateDegraded) {
+		s += ", activity simulation not working"
+	}
+	return s
 }
 
 func originName(o string) string {
@@ -152,6 +220,7 @@ type Follow struct {
 	endsAt   string
 	battery  JSONBattery
 	paused   string
+	until    string // paused_until
 	activity JSONActivity
 }
 
@@ -183,14 +252,18 @@ func (f *Follow) meaningful(ev JSONEvent) bool {
 	if snap.EndsAt != nil {
 		endsAt = *snap.EndsAt
 	}
-	pausedChanged := snap.Paused != f.paused
-	f.paused = snap.Paused
+	until := ""
+	if snap.PausedUntil != nil {
+		until = *snap.PausedUntil
+	}
+	pausedChanged := snap.Paused != f.paused || until != f.until
+	f.paused, f.until = snap.Paused, until
 	switch session.EventType(ev.Type) {
 	case session.EventStarted:
 		f.started, f.endsAt, f.battery = true, endsAt, snap.Battery
 		return true
 	case session.EventSnapshot:
-		changed := f.started && endsAt != f.endsAt
+		changed := f.started && (endsAt != f.endsAt || pausedChanged)
 		f.endsAt, f.started = endsAt, true
 		return changed
 	case session.EventBattery: // like Human

@@ -64,6 +64,8 @@ type App struct {
 	doctorFacts func(*cobra.Command) doctorFacts
 	probe       func(context.Context) activity.ProbeResult
 	probeWait   time.Duration
+	// serviceWait is how long "service start" waits for its keepalive.
+	serviceWait time.Duration
 
 	// runSession executes a resolved plan; tests replace it.
 	runSession func(ctx context.Context, p *Plan) error
@@ -114,6 +116,7 @@ func NewApp(version string) *App {
 		Processes:         session.SystemProcesses(),
 		ServiceManager:    service.New,
 		ResolveExecutable: service.ResolveExecutable,
+		serviceWait:       5 * time.Second,
 	}
 }
 
@@ -250,7 +253,8 @@ type sessionFlags struct {
 
 // addSessionFlags defines the session flags shared by the root command,
 // `run`, `service install` and `config show`.
-func addSessionFlags(fs *pflag.FlagSet, f *sessionFlags) {
+func (a *App) addSessionFlags(cmd *cobra.Command, f *sessionFlags) {
+	fs := cmd.Flags()
 	def := config.Defaults()
 	fs.VarP(&f.duration, "duration", "d", `keep awake for this long: minutes ("150") or a duration ("2h30m"); at least 1m`)
 	fs.StringVarP(&f.clock, "clock", "c", "", `keep awake until this time of day ("17:00", "5:00PM"); alias --until`)
@@ -259,7 +263,15 @@ func addSessionFlags(fs *pflag.FlagSet, f *sessionFlags) {
 	fs.IntSliceVar(&f.pids, "pid", nil, "keep awake until these processes exit (repeatable)")
 	fs.StringVar(&f.while, "while", "", `keep awake while a process with this name runs, e.g. "zoom"`)
 	fs.Bool("keep-display", def.KeepDisplay, "keep the display on too (false keeps only the system awake)")
-	setGroup(fs, groupSession, "duration", "clock", "battery", "schedule", "pid", "while", "keep-display")
+	fs.String(config.ProfileFlag, "", `use the settings of this profile in the config file, e.g. "work"`)
+	setGroup(fs, groupSession, "duration", "clock", "battery", "schedule", "pid", "while", "keep-display", config.ProfileFlag)
+	_ = cmd.RegisterFlagCompletionFunc(config.ProfileFlag, func(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+		path, _, err := a.configPath(cmd)
+		if err != nil {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return config.ProfileNames(path), cobra.ShellCompDirectiveNoFileComp
+	})
 
 	fs.BoolP("active", "a", false, "simulate activity, so Teams and Slack keep showing you as active")
 	fs.Duration("active-idle", def.ActiveIdle, "idle time before activity is simulated (at least 10s)")
@@ -299,6 +311,10 @@ func (a *App) resolveConfig(cmd *cobra.Command) (config.Resolved, error) {
 	res, err := config.Resolve(config.Options{Path: path, PathExplicit: explicit, Env: a.LookupEnv, Flags: cmd.Flags()})
 	if err != nil {
 		hint := "check the value, or run 'keepalive config show'"
+		var ce *config.Error
+		if errors.As(err, &ce) && (ce.Source == config.ProfileEnv || ce.Source == "--"+config.ProfileFlag) {
+			hint = `add a [profiles.NAME] table to the config file; "keepalive config init" writes an example`
+		}
 		if strings.Contains(err.Error(), "schedule") || strings.Contains(err.Error(), "window") {
 			hint = `example: --schedule "Mon-Fri 08:00-16:00" (days Mon-Sun, weekdays, weekends or daily; 24-hour times)`
 		}
@@ -329,19 +345,33 @@ func (a *App) origin(cmd *cobra.Command) (string, error) {
 // origin is who runs it: originRun plans `keepalive run` (headless, never a
 // TUI), ipc.OriginService checks what `service install` stores, and ""
 // takes it from --origin and KEEPALIVE_ORIGIN.
+//
+// What a person typed is checked strictly. `keepalive run` and the running
+// service have nobody to fix the rest: there a problem with the machine or
+// the config file becomes a start warning.
 func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, error) {
+	installing := origin == ipc.OriginService
 	if origin == "" {
 		var err error
 		if origin, err = a.origin(cmd); err != nil {
 			return nil, err
 		}
 	}
+	var warnings []string
 	res, err := a.resolveConfig(cmd)
+	if err != nil && origin == originRun {
+		res, warnings, err = a.resolveForRun(cmd, err)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if origin == originRun {
+		flagsOnly(&res)
+	}
 	fs := cmd.Flags()
 	s := session.Config{
+		StartWarnings:    warnings,
+		RetryPower:       origin == ipc.OriginService,
 		Duration:         res.Duration,
 		BatteryThreshold: res.Battery,
 		Active:           res.Active,
@@ -382,7 +412,17 @@ func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, e
 		// The login service pauses at the threshold instead of stopping,
 		// so it may start below it.
 		s.BatteryPause = origin == ipc.OriginService
-		if err := a.checkBattery(s.BatteryThreshold, s.BatteryPause); err != nil {
+		err := a.checkBattery(s.BatteryThreshold, s.BatteryPause || origin == originRun)
+		switch {
+		case err == nil:
+		case origin == originRun:
+			s.BatteryThreshold = 0
+			s.StartWarnings = append(s.StartWarnings, fmt.Sprintf("--battery is ignored: %v", err))
+		case s.BatteryPause && !installing:
+			// It worked when the service was installed; the session keeps
+			// asking.
+			s.StartWarnings = append(s.StartWarnings, err.Error())
+		default:
 			return nil, err
 		}
 	}
@@ -404,12 +444,52 @@ func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, e
 	if origin == ipc.OriginService && res.Sources["log"] == config.SourceDefault {
 		p.Logging.Enabled, p.Logging.Debug = true, false // a service always keeps an info log
 	}
-	if origin == ipc.OriginService && res.Sources["log_file"] == config.SourceFile && res.Path != "" &&
+	if origin == ipc.OriginService && res.Sources["log_file"].InFile() && res.Path != "" &&
 		p.Logging.Path != "" && !filepath.IsAbs(p.Logging.Path) {
 		// A service has no meaningful working directory.
 		p.Logging.Path = filepath.Join(filepath.Dir(res.Path), p.Logging.Path)
 	}
 	return p, nil
+}
+
+// resolveForRun is the configuration of `keepalive run` when resolving it
+// failed with cause: the command matters more than a config file or an
+// environment variable, so it runs with the flags alone. Mistakes in the
+// flags stay errors.
+func (a *App) resolveForRun(cmd *cobra.Command, cause error) (config.Resolved, []string, error) {
+	var ce *config.Error
+	_, explicit, perr := a.configPath(cmd)
+	if explicit || (perr == nil && errors.As(cause, &ce) && strings.HasPrefix(ce.Source, "--")) {
+		return config.Resolved{}, nil, cause
+	}
+	noEnv := func(string) (string, bool) { return "", false }
+	res, err := config.Resolve(config.Options{Env: a.LookupEnv, Flags: cmd.Flags(), NoProfile: true})
+	ignored := "the config file is ignored"
+	if err != nil {
+		res, err = config.Resolve(config.Options{Env: noEnv, Flags: cmd.Flags(), NoProfile: true})
+		ignored = "the config file and KEEPALIVE_* variables are ignored"
+	}
+	if err != nil {
+		return res, nil, usageErr(err, "")
+	}
+	return res, []string{fmt.Sprintf("%s: %v", ignored, cause)}, nil
+}
+
+// flagsOnly drops the limits that come from the config file or the
+// environment: they describe how long to stay awake on its own, not while a
+// command runs.
+func flagsOnly(res *config.Resolved) {
+	def := config.Defaults()
+	for key, drop := range map[string]func(){
+		"duration": func() { res.Duration = def.Duration },
+		"battery":  func() { res.Battery = def.Battery },
+		"schedule": func() { res.Schedule = def.Schedule },
+	} {
+		if src := res.Sources[key]; src != config.SourceFlag && src != config.SourceDefault {
+			drop()
+			res.Sources[key] = config.SourceDefault
+		}
+	}
 }
 
 // ignoredDurationWarning says that the service ignores a duration from src

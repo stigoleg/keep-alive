@@ -9,4 +9,5 @@
 │ ACTIVITY  off                                │
 │ HOLDING   system awake                       │
 ╰──────────────────────────────────────────────╯
- [a] activity on  [s] stop  [?] help  [q] quit
+ [a] activity  [p] pause  [s] stop  [?]
+ [q] quit

@@ -42,6 +42,9 @@ func (st Styles) keycap(key string) string {
 // terminals ("" keeps label).
 type keyHint struct{ key, label, short string }
 
+// keyOnly as a label shows the key alone.
+const keyOnly = "-"
+
 // keyLines lays out keys as keycaps with muted labels, two spaces apart, in
 // lines of at most width cells: on one line with the full labels when they
 // fit, else with the short ones, else over as many lines as needed.
@@ -54,7 +57,10 @@ func (st Styles) keyLines(width int, keys []keyHint) []string {
 			if short && k.short != "" {
 				label = k.short
 			}
-			items[i] = st.keycap(k.key) + " " + st.Muted.Render(st.text(label))
+			items[i] = st.keycap(k.key)
+			if label != keyOnly {
+				items[i] += " " + st.Muted.Render(st.text(label))
+			}
 		}
 		return items
 	}

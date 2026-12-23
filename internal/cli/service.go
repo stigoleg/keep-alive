@@ -33,10 +33,11 @@ background one with "keepalive status", "keepalive stop", "keepalive active"
 and "keepalive extend".`,
 		Example: `  keepalive service install --schedule "Mon-Fri 08:00-16:00" -a
   keepalive service status
+  keepalive service restart
   keepalive service uninstall`,
 		Args: cobra.NoArgs,
 	}
-	cmd.AddCommand(a.serviceInstallCommand(), a.serviceUninstallCommand(), a.serviceStatusCommand())
+	cmd.AddCommand(a.serviceInstallCommand(), a.serviceStartCommand(), a.serviceRestartCommand(), a.serviceUninstallCommand(), a.serviceStatusCommand())
 	return cmd
 }
 
@@ -58,7 +59,8 @@ func (a *App) serviceInstallCommand() *cobra.Command {
 session flags as keepalive itself; they are checked the same way and stored in
 the service. Settings you do not pass here are read from the config file each
 time the service starts, so later "keepalive config" edits apply from its next
-start. Installing again replaces the previous service. Limits that end a
+start ("keepalive service restart" applies them now). Installing again replaces
+the previous service. Limits that end a
 session for good (-d, -c, --pid, --while) cannot be used; with --battery the
 service pauses at the threshold and resumes 5 points above it or when the
 machine is plugged in.
@@ -78,7 +80,7 @@ started elsewhere runs: on a terminal install offers to stop it, and
 			if err != nil {
 				return err
 			}
-			if p.Config.Sources["duration"] == config.SourceFile {
+			if p.Config.Sources["duration"].InFile() {
 				// The service does not inherit this shell's environment, so
 				// only the file's duration matters.
 				fmt.Fprintf(a.Stderr, "keepalive: warning: %s\n", ignoredDurationWarning(config.SourceFile))
@@ -111,18 +113,119 @@ started elsewhere runs: on a terminal install offers to stop it, and
 			a.printInstalled(m, spec, st, cmd.Flags())
 			if blocking != "" {
 				fmt.Fprintf(a.Stderr, "keepalive: warning: another keepalive is running (%s); the service will not start while it runs\n", blocking)
-				fmt.Fprintln(a.Stderr, `hint: run "keepalive stop", then "keepalive service install" again; or log out and back in`)
+				fmt.Fprintln(a.Stderr, `hint: run "keepalive stop", then "keepalive service start"; or log out and back in`)
 			}
 			return nil
 		},
 	}
-	addSessionFlags(cmd.Flags(), &sf)
+	a.addSessionFlags(cmd, &sf)
 	cmd.Flags().BoolVar(&replace, "replace", false, "stop a keepalive that is already running, so the service can start now")
 	return cmd
 }
 
+func (a *App) serviceStartCommand() *cobra.Command {
+	var replace bool
+	cmd := &cobra.Command{
+		Use:   "start",
+		Short: "Start the login service now",
+		Long: `Start the installed login service without waiting for the next login, for
+example after "keepalive stop". It keeps the settings it was installed with.
+
+Only one keepalive runs at a time: when one started elsewhere runs, start
+offers to stop it on a terminal, and --replace stops it without asking.`,
+		Example: `  keepalive service start`,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return a.startService(cmd.Context(), replace, false)
+		},
+	}
+	cmd.Flags().BoolVar(&replace, "replace", false, "stop a keepalive that is already running, so the service can start")
+	return cmd
+}
+
+func (a *App) serviceRestartCommand() *cobra.Command {
+	var replace bool
+	cmd := &cobra.Command{
+		Use:   "restart",
+		Short: "Restart the login service, applying config changes",
+		Long: `Stop the keepalive the login service runs, if any, and start it again with
+the settings it was installed with. It reads the config file when it starts,
+so this applies later "keepalive config" edits, and a new version after an
+upgrade.`,
+		Example: `  keepalive service restart`,
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return a.startService(cmd.Context(), replace, true)
+		},
+	}
+	cmd.Flags().BoolVar(&replace, "replace", false, "stop a keepalive that was started elsewhere, so the service can start")
+	return cmd
+}
+
+// startService starts or restarts the installed service and says whether its
+// keepalive answers.
+func (a *App) startService(ctx context.Context, replace, restart bool) error {
+	m, err := a.manager()
+	if err != nil {
+		return err
+	}
+	notInstalled := func() error {
+		return runtimeErr(errors.New("the login service is not installed"), `install it with "keepalive service install"`)
+	}
+	if st, err := m.Status(); err == nil && !st.Installed {
+		return notInstalled() // before anything is stopped
+	}
+	if !restart {
+		if pid := a.serviceInstance(ctx); pid > 0 {
+			fmt.Fprintf(a.Stdout, "the login service is running already (pid %d)\n", pid)
+			return nil
+		}
+	}
+	if blocking := a.blockingInstance(ctx, replace); blocking != "" {
+		return &ExitError{Code: ExitFailure,
+			Err:  fmt.Errorf("another keepalive is running (%s), so the service cannot start", blocking),
+			Hint: `run "keepalive stop" first, or pass --replace`}
+	}
+	start, done := m.Start, "started"
+	if restart {
+		a.stopServiceInstance(ctx) // gracefully, before the manager ends it
+		start, done = m.Restart, "restarted"
+	}
+	if err := start(); errors.Is(err, service.ErrNotInstalled) {
+		return notInstalled()
+	} else if err != nil {
+		return runtimeErr(err, service.Hint(err))
+	}
+	for deadline := time.Now().Add(a.serviceWait); ; time.Sleep(100 * time.Millisecond) {
+		if pid := a.serviceInstance(ctx); pid > 0 {
+			fmt.Fprintf(a.Stdout, "%s the login service (%s, pid %d)\n", done, m.Name(), pid)
+			return nil
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			break
+		}
+	}
+	fmt.Fprintf(a.Stdout, "%s the login service (%s)\n", done, m.Name())
+	fmt.Fprintln(a.Stderr, "keepalive: warning: its keepalive does not answer yet")
+	fmt.Fprintln(a.Stderr, `hint: check "keepalive service status" in a moment, and "keepalive doctor" if it still does not run`)
+	return nil
+}
+
+// serviceInstance is the pid of the running keepalive if the service started
+// it, else 0.
+func (a *App) serviceInstance(ctx context.Context) int {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if c, err := ipc.Dial(ctx); err == nil {
+		if st, err := c.Status(ctx); err == nil && st.Origin == ipc.OriginService {
+			return st.PID
+		}
+	}
+	return 0
+}
+
 // blockingInstance deals with a keepalive that is running outside the
-// service before installing it: the service would find it and exit. With
+// service before installing or starting it: the service would find it and exit. With
 // replace, or when the user agrees on a terminal, it is stopped. Otherwise
 // it is described ("pid 42, started in a terminal") for a warning. The
 // service's own keepalive does not count: installing replaces it.
@@ -196,7 +299,7 @@ func serviceArgs(fs *pflag.FlagSet) ([]string, error) {
 	var err error
 	fs.Visit(func(f *pflag.Flag) {
 		switch f.Name {
-		case "plain", "help", "replace":
+		case "plain", "json", "help", "replace": // about this terminal only
 			return
 		case "config", "log-file":
 			// The service starts elsewhere: paths must not depend on the

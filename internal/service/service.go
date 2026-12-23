@@ -40,7 +40,8 @@ const (
 	CommandTimeout = 15 * time.Second
 )
 
-// ErrNotInstalled is returned by Uninstall when there is nothing to remove.
+// ErrNotInstalled is returned by Start, Restart and Uninstall when there is
+// no service.
 var ErrNotInstalled = errors.New("the keepalive service is not installed")
 
 // Spec is what the service runs. LogPath receives stdout and stderr where the
@@ -65,6 +66,11 @@ type State struct {
 // Manager installs, removes and inspects the service.
 type Manager interface {
 	Install(Spec) error
+	// Start starts the installed service with the settings it was installed
+	// with; a running one is left alone.
+	Start() error
+	// Restart is Start for a service that may be running: it ends first.
+	Restart() error
 	Uninstall() error
 	Status() (State, error)
 	Name() string

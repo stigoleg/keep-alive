@@ -101,6 +101,14 @@ func (ic *ipcController) Extend(d time.Duration) error {
 	return ic.request(func(ctx context.Context) error { return ic.c.Extend(ctx, d) })
 }
 
+func (ic *ipcController) Pause() error {
+	return ic.request(func(ctx context.Context) error { return ic.c.Pause(ctx, 0) })
+}
+
+func (ic *ipcController) Resume() error {
+	return ic.request(ic.c.Resume)
+}
+
 func (ic *ipcController) Stop() error {
 	return ic.request(func(ctx context.Context) error { return ic.c.Stop(ctx) })
 }

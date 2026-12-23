@@ -11,9 +11,9 @@ import (
 // out, so the file as written changes nothing.
 const Template = `# keepalive configuration file.
 #
-# Precedence: command-line flag > KEEPALIVE_* environment variable > this
-# file > built-in default. The variable for a key is KEEPALIVE_ plus the key
-# in upper case, e.g. KEEPALIVE_ACTIVE_IDLE=90s.
+# Precedence: command-line flag > KEEPALIVE_* environment variable > profile >
+# this file > built-in default. The variable for a key is KEEPALIVE_ plus the
+# key in upper case, e.g. KEEPALIVE_ACTIVE_IDLE=90s.
 #
 # Every setting is optional. Remove the leading "# " to set one.
 
@@ -28,7 +28,7 @@ const Template = `# keepalive configuration file.
 # active = false
 
 # Idle time required before activity is simulated (at least 10s).
-# active_idle = "2m"
+# active_idle = "3m"
 
 # Mean gap between simulated activity bursts (at least 5s).
 # active_interval = "30s"
@@ -54,6 +54,15 @@ const Template = `# keepalive configuration file.
 # Log file location; defaults to keepalive/keepalive.log in the user cache
 # directory.
 # log_file = "~/keepalive.log"
+
+# Profiles are named sets of the settings above. Choose one with
+# "--profile work" or KEEPALIVE_PROFILE=work; it changes only what it names,
+# and 0 or "" turns off a duration, battery or schedule set above. Profiles
+# come last in this file.
+#
+# [profiles.work]
+# schedule = "Mon-Fri 08:00-16:00"
+# active = true
 `
 
 // TOML renders the effective configuration with a comment per key naming the
@@ -68,6 +77,12 @@ func (r Resolved) TOML() string {
 			state = "loaded"
 		}
 		fmt.Fprintf(&b, "# Config file: %s (%s)\n", r.Path, state)
+	}
+	if len(r.Profiles) > 0 {
+		fmt.Fprintf(&b, "# Profiles: %s\n", strings.Join(r.Profiles, ", "))
+	}
+	if r.Profile != "" {
+		fmt.Fprintf(&b, "# Profile in use: %s\n", r.Profile)
 	}
 	b.WriteString("\n")
 

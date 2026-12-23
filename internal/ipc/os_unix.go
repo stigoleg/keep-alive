@@ -18,6 +18,14 @@ func platformBase(getenv func(string) string, cacheDir func() (string, error)) (
 	if d := getenv("XDG_RUNTIME_DIR"); d != "" && filepath.IsAbs(d) {
 		return d, nil
 	}
+	// cron jobs and some shells lack the variable, but have to find the
+	// keepalive of the desktop session.
+	if userRuntimeDir != "" {
+		d := filepath.Join(userRuntimeDir, strconv.Itoa(os.Getuid()))
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() && isPrivate(fi) {
+			return d, nil
+		}
+	}
 	return cacheDir()
 }
 

@@ -30,9 +30,9 @@ it also simulates activity, so Teams and Slack keep showing you as active.
 
 On a terminal keepalive opens an interactive UI; otherwise, or with --plain or
 --json, it runs headless and prints one line per event. Only one keepalive runs
-at a time: control it with "keepalive status", "stop", "active" and "extend",
-or start it at every login with "keepalive service install". "keepalive doctor"
-checks what works on this machine.
+at a time: control it with "keepalive status", "pause", "extend", "stop" and
+the other commands below, or start it at every login with "keepalive service
+install". "keepalive doctor" checks what works on this machine.
 
 Settings come from flags, KEEPALIVE_* environment variables and the config
 file ("keepalive config"), in that order.`
@@ -105,7 +105,7 @@ func (a *App) Command() *cobra.Command {
 	root.SetVersionTemplate("keepalive {{.Version}}\n")
 	root.SetFlagErrorFunc(flagError)
 	root.SetUsageTemplate(usageTemplate)
-	addSessionFlags(root.Flags(), &sf)
+	a.addSessionFlags(root, &sf)
 	root.Flags().BoolVar(&sf.replace, "replace", false, "stop a keepalive that is already running and take over")
 	setGroup(root.Flags(), groupSession, "replace")
 	root.Flags().String("origin", "", "who started keepalive: terminal or service (set by the login service)")
@@ -117,7 +117,7 @@ func (a *App) Command() *cobra.Command {
 		&cobra.Group{ID: groupSetup, Title: "Set up and check:"},
 	)
 
-	control := []*cobra.Command{a.statusCommand(), a.stopCommand(), a.activeCommand(), a.extendCommand()}
+	control := []*cobra.Command{a.statusCommand(), a.stopCommand(), a.pauseCommand(), a.resumeCommand(), a.extendCommand(), a.activeCommand()}
 	for _, c := range control {
 		c.GroupID = groupControl
 	}
@@ -233,8 +233,10 @@ the terminal (stdin, stdout and stderr); keepalive only writes a start line,
 warnings and an unusual stop to stderr (NDJSON with --json). Ctrl+C and other
 signals go to the command, and keepalive exits with the command's exit code.
 
-Session flags work as for keepalive itself and go before "--". keepalive run
-also works next to a keepalive that is already running.`,
+Session flags work as for keepalive itself and go before "--". A duration,
+work hours or a battery limit apply only when given as flags, not from the
+config file. keepalive run also works next to a keepalive that is already
+running, and the command runs even when the machine cannot be kept awake.`,
 		Example: `  keepalive run -- make release
   keepalive run -a -- ./long-test.sh --verbose
   keepalive run -b 20 -- rsync -a ~/photos nas:/backup`,
@@ -252,7 +254,7 @@ also works next to a keepalive that is already running.`,
 			return a.runChild(cmd.Context(), p, args)
 		},
 	}
-	addSessionFlags(cmd.Flags(), &sf)
+	a.addSessionFlags(cmd, &sf)
 	// run is always headless; --plain is accepted but means nothing here.
 	_ = cmd.Flags().MarkHidden("plain")
 	cmd.Flags().Lookup("json").Usage = "print NDJSON events instead of human lines"
@@ -266,8 +268,13 @@ func (a *App) configCommand() *cobra.Command {
 		Long: `Manage the keepalive config file, where you keep the settings you always want
 (for example active = true or a work-hours schedule).
 
-Precedence: flag > KEEPALIVE_* environment variable > config file > default.
-Keys are the long flag names in snake_case (active_idle for --active-idle).`,
+Precedence: flag > KEEPALIVE_* environment variable > profile > config file >
+default. Keys are the long flag names in snake_case (active_idle for
+--active-idle).
+
+A profile is a named set of settings, a [profiles.work] table in the file. Use
+it with --profile work (or KEEPALIVE_PROFILE=work); it changes only the
+settings it names.`,
 		Example: `  keepalive config init
   keepalive config show
   keepalive config path`,
@@ -295,7 +302,8 @@ Keys are the long flag names in snake_case (active_idle for --active-idle).`,
 		Use:   "init",
 		Short: "Write a commented config file template",
 		Long: `Write a config file with every setting commented out and explained, ready to
-edit. It refuses to overwrite an existing file unless --force is given.`,
+edit. It refuses to replace an existing file unless --force is given; the old
+one is then kept next to it, with ".bak" added to its name.`,
 		Example: "  keepalive config init\n  keepalive config init --force",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -303,26 +311,30 @@ edit. It refuses to overwrite an existing file unless --force is given.`,
 			if err != nil {
 				return runtimeErr(err, "")
 			}
-			if err := config.Init(p, force); err != nil {
+			backup, err := config.Init(p, force)
+			if err != nil {
 				if errors.Is(err, config.ErrExists) {
-					return runtimeErr(err, "use --force to overwrite it")
+					return runtimeErr(err, "use --force to replace it (a backup is kept)")
 				}
 				return runtimeErr(err, "")
+			}
+			if backup != "" {
+				fmt.Fprintf(c.OutOrStdout(), "saved the old file as %s\n", backup)
 			}
 			fmt.Fprintf(c.OutOrStdout(), "wrote %s\n", p)
 			return nil
 		},
 	}
-	initCmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file")
+	initCmd.Flags().BoolVar(&force, "force", false, "replace an existing file, keeping a backup")
 
 	var sf sessionFlags
 	show := &cobra.Command{
 		Use:   "show [flags]",
 		Short: "Print the effective configuration and where each value comes from",
 		Long: `Print the effective configuration as TOML. Each value is annotated with
-its source: default, file, env or flag. Session flags may be given to see how
-they combine with the environment and the file.`,
-		Example: "  keepalive config show\n  keepalive config show -a --schedule \"Mon-Fri 08:00-16:00\"",
+its source: default, file, profile, env or flag. Session flags may be given to
+see how they combine with the environment, a profile and the file.`,
+		Example: "  keepalive config show\n  keepalive config show --profile work\n  keepalive config show -a --schedule \"Mon-Fri 08:00-16:00\"",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			res, err := a.resolveConfig(c)
@@ -333,7 +345,7 @@ they combine with the environment and the file.`,
 			return nil
 		},
 	}
-	addSessionFlags(show.Flags(), &sf)
+	a.addSessionFlags(show, &sf)
 
 	cmd.AddCommand(path, initCmd, show)
 	return cmd

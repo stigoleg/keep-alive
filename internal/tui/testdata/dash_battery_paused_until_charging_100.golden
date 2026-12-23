@@ -1,0 +1,10 @@
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ keepalive                                                                   [PAUSED] battery low │
+│                                                                                                  │
+│ Resumes when charging                                                                            │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────── │
+│                                                                                                  │
+│ ACTIVITY  on · resumes with the battery          BATTERY   ━━━━━━━━━━━━━━━━━━━─ 97%              │
+│ HOLDING   nothing while the battery is low                        paused — resumes when charging │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ [a] activity off  [p] pause  [s] stop  [?] help  [q] quit

@@ -53,9 +53,12 @@ func Watch(ctx context.Context, clk clock.Clock, interval time.Duration, pids []
 // Watch fails at once, with an error matching ErrNotRunning, when pids are
 // given and none of them is alive, or when name is given and nothing matches
 // it. A pid that is seen dead is never checked again, so a reused pid does
-// not count. A name is checked on every poll, so a process that starts again
-// under that name keeps the watch going while a pid is still alive. A failed
-// lookup during polling counts as still running.
+// not count. A process that starts again under the name before the next poll,
+// or while a pid is still alive, keeps the watch going. A failed lookup
+// during polling counts as still running.
+//
+// Going through every process on the system is slow, so most polls only
+// check the processes found under the name; see rescanEvery.
 func (w *Watcher) Watch(ctx context.Context, pids []int, name string) (<-chan Exit, error) {
 	if w.interval <= 0 {
 		return nil, fmt.Errorf("proc: watch interval must be positive, got %v", w.interval)
@@ -86,7 +89,7 @@ func (w *Watcher) Watch(ctx context.Context, pids []int, name string) (<-chan Ex
 		}
 		return nil, &notRunningError{fmt.Sprintf("none of the processes %s are running", joinPIDs(pids))}
 	}
-	present := false
+	var named []int
 	if name != "" {
 		procs, err := w.lister.FindByName(name)
 		if err != nil {
@@ -95,19 +98,41 @@ func (w *Watcher) Watch(ctx context.Context, pids []int, name string) (<-chan Ex
 		if len(procs) == 0 {
 			return nil, &notRunningError{fmt.Sprintf("no process named %q is running", name)}
 		}
-		present = true
+		named = pidsOf(procs)
 	}
 
 	exits := make(chan Exit, 1)
 	ticker := w.clk.NewTicker(w.interval)
-	go w.loop(ctx, ticker, exits, live, name, present)
+	go w.loop(ctx, ticker, exits, live, name, named)
 	return exits, nil
 }
 
-func (w *Watcher) loop(ctx context.Context, ticker clock.Ticker, exits chan<- Exit, live []int, name string, present bool) {
+// rescanEvery is how many polls may rely on the processes found under a name
+// before they are looked up again. A lookup also happens as soon as none of
+// them is left. It bounds how long a reused pid can pass for the process.
+const rescanEvery = 15
+
+func pidsOf(procs []Process) []int {
+	pids := make([]int, len(procs))
+	for i, p := range procs {
+		pids[i] = p.PID
+	}
+	return pids
+}
+
+// anyAlive reports whether one of pids is running.
+func (w *Watcher) anyAlive(pids []int) bool {
+	return slices.ContainsFunc(pids, func(pid int) bool {
+		ok, err := w.lister.Alive(pid)
+		return ok || err != nil
+	})
+}
+
+func (w *Watcher) loop(ctx context.Context, ticker clock.Ticker, exits chan<- Exit, live []int, name string, named []int) {
 	defer close(exits)
 	defer ticker.Stop()
-	for {
+	present := name != ""
+	for poll := 1; ; poll++ {
 		select {
 		case <-ctx.Done():
 			return
@@ -131,12 +156,14 @@ func (w *Watcher) loop(ctx context.Context, ticker clock.Ticker, exits chan<- Ex
 		live = kept
 
 		nameGone := false
-		if name != "" {
+		if name != "" && (poll%rescanEvery == 0 || !w.anyAlive(named)) {
 			procs, err := w.lister.FindByName(name)
 			now := len(procs) > 0
 			if err != nil {
 				slog.Debug("process watch: lookup failed", "name", name, "err", err)
 				now = present
+			} else {
+				named = pidsOf(procs)
 			}
 			nameGone = present && !now
 			present = now

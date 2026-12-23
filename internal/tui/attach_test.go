@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,6 +38,9 @@ func (f *ipcFake) SetActive(on bool) {
 	f.record(map[bool]string{true: "active on", false: "active off"}[on])
 }
 func (f *ipcFake) Extend(d time.Duration) { f.record("extend " + d.String()) }
+func (f *ipcFake) SetEnd(t time.Time)     { f.record("end " + t.Format(time.RFC3339)) }
+func (f *ipcFake) Pause(d time.Duration)  { f.record("pause " + d.String()) }
+func (f *ipcFake) Resume()                { f.record("resume") }
 func (f *ipcFake) Subscribe() (<-chan session.Event, func()) {
 	return f.events, func() {}
 }
@@ -80,17 +84,29 @@ func TestAttachThroughTheControlSocket(t *testing.T) {
 	if err := ctrl.SetActive(false); err != nil {
 		t.Fatal(err)
 	}
-	if err := ctrl.Extend(15 * time.Minute); err != nil {
+	if err := ctrl.Extend(15 * time.Minute); err == nil || !strings.Contains(err.Error(), "no end time") {
+		t.Fatalf("extending the login service: %v", err)
+	}
+	if err := ctrl.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.Resume(); err != nil {
 		t.Fatal(err)
 	}
 	if err := ctrl.Stop(); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	calls := append([]string(nil), f.calls...)
-	f.mu.Unlock()
-	if want := []string{"active off", "extend 15m0s", "stop ipc"}; len(calls) != 3 || calls[0] != want[0] || calls[1] != want[1] || calls[2] != want[2] {
-		t.Fatalf("calls %v", calls)
+	var calls string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		calls = strings.Join(f.calls, ",")
+		f.mu.Unlock()
+		if strings.HasSuffix(calls, "stop ipc") { // answered before it stops
+			break
+		}
+	}
+	if calls != "active off,pause 0s,resume,stop ipc" {
+		t.Fatalf("calls %s", calls)
 	}
 
 	f.events <- session.Event{Time: testNow, Type: session.EventWarning, Snapshot: snap, Message: "battery status unavailable"}

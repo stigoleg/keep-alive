@@ -2,6 +2,7 @@
 
  KEYS
  [a]      activity on or off
+ [p]      pause or resume
  [+/-]    15 min more or less
  [?]      this help
  [s/esc]  stop, back to Home

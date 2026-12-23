@@ -16,6 +16,14 @@ import (
 
 // ---- work hours ----
 
+// local is t in the time zone the user is in now.
+func (l *loop) local(t time.Time) time.Time {
+	if zone := l.s.deps.Zone; zone != nil {
+		return t.In(zone())
+	}
+	return t
+}
+
 // armSchedule records the next schedule change and arms its timer.
 func (l *loop) armSchedule(now time.Time) {
 	sched := l.s.cfg.Schedule
@@ -39,13 +47,13 @@ func (l *loop) armSchedule(now time.Time) {
 
 // checkSchedule enters or leaves the work hours when the clock says so. It
 // runs on the transition timer and on every heartbeat, so a missed timer
-// (sleep, wall-clock changes) corrects itself.
+// (sleep, a changed clock or time zone) corrects itself.
 func (l *loop) checkSchedule() {
 	sched := l.s.cfg.Schedule
 	if sched == nil {
 		return
 	}
-	now := l.clk.Now().Round(0) // wall clock, like EndsAt
+	now := l.local(l.clk.Now().Round(0)) // wall clock, like EndsAt
 	in := sched.In(now)
 	changed := in != l.inWindow
 	if changed {
@@ -62,12 +70,15 @@ func (l *loop) checkSchedule() {
 }
 
 // awake reports whether the session keeps the machine awake now: inside
-// the work hours and not paused by the battery.
-func (l *loop) awake() bool { return l.inWindow && !l.batteryLow }
+// the work hours and paused neither by the battery nor by the user.
+func (l *loop) awake() bool { return l.inWindow && !l.batteryLow && !l.userPaused }
 
 // paused is Snapshot.Paused.
 func (l *loop) paused() Pause {
+	until, start := l.snap.PausedUntil, l.snap.NextChange
 	switch {
+	case l.userPaused && (l.inWindow || until.IsZero() || until.After(start)):
+		return PauseUser
 	case !l.inWindow:
 		return PauseSchedule
 	case l.batteryLow:
@@ -83,8 +94,68 @@ func (l *loop) setBatteryLow(low bool) {
 	l.wake(wasAwake)
 }
 
-// wake resumes or pauses after the work hours or the battery changed what
-// awake reports.
+// pauseUser pauses for d, or until resumeUser when d is not positive.
+func (l *loop) pauseUser(d time.Duration) {
+	wasAwake := l.awake()
+	l.userPaused = true
+	l.snap.PausedUntil = time.Time{}
+	msg := "paused until resumed"
+	if d > 0 {
+		now := l.clk.Now().Round(0) // wall clock, like EndsAt
+		l.snap.PausedUntil = now.Add(d)
+		if l.pauseTimer == nil {
+			l.pauseTimer = l.clk.NewTimer(d)
+		} else {
+			l.pauseTimer.Reset(d)
+		}
+		msg = "paused until " + ClockText(l.local(now), l.snap.PausedUntil)
+	} else if l.pauseTimer != nil {
+		l.pauseTimer.Stop()
+	}
+	l.wake(wasAwake)
+	slog.Info("session: " + msg)
+	l.emit(EventSnapshot, "", msg)
+}
+
+// resumeUser ends the user's pause; the work hours or the battery may keep
+// the session paused.
+func (l *loop) resumeUser() {
+	if !l.userPaused {
+		return
+	}
+	wasAwake := l.awake()
+	l.userPaused = false
+	l.snap.PausedUntil = time.Time{}
+	if l.pauseTimer != nil {
+		l.pauseTimer.Stop()
+	}
+	l.wake(wasAwake)
+	msg := "resumed"
+	switch l.paused() {
+	case PauseSchedule:
+		msg += "; " + l.scheduleMessage(l.local(l.clk.Now()))
+	case PauseBattery:
+		msg += "; still paused by the battery"
+	}
+	slog.Info("session: " + msg)
+	l.emit(EventSnapshot, "", msg)
+}
+
+// checkPause ends the user's pause when the wall clock says so. Like the
+// work hours it runs on its timer and on every heartbeat.
+func (l *loop) checkPause() {
+	if l.snap.PausedUntil.IsZero() {
+		return
+	}
+	if left := l.snap.PausedUntil.Sub(l.clk.Now().Round(0)); left > 0 {
+		l.pauseTimer.Reset(left)
+		return
+	}
+	l.resumeUser()
+}
+
+// wake resumes or pauses after the work hours, the battery or the user
+// changed what awake reports.
 func (l *loop) wake(wasAwake bool) {
 	switch now := l.awake(); {
 	case now && !wasAwake:
@@ -98,9 +169,7 @@ func (l *loop) wake(wasAwake bool) {
 func (l *loop) resume() {
 	hold, err := l.s.deps.Power.Acquire(l.ctx, l.powerOptions())
 	if err != nil {
-		l.warn(fmt.Sprintf("could not keep the system awake (%v); retrying", err))
-		l.powerRetries = 0
-		l.schedulePowerRetry()
+		l.powerFailed(err)
 	} else {
 		l.hold = hold
 		l.watchPower()
@@ -141,10 +210,14 @@ func (l *loop) releaseHold() error {
 func (l *loop) scheduleMessage(now time.Time) string {
 	next := l.snap.NextChange
 	if l.inWindow {
-		if next.IsZero() {
-			return "work hours started"
+		msg := "work hours started"
+		if !next.IsZero() {
+			msg = fmt.Sprintf("work hours started (until %s)", ClockText(now, next))
 		}
-		return fmt.Sprintf("work hours started (until %s)", ClockText(now, next))
+		if l.userPaused {
+			msg += "; still paused"
+		}
+		return msg
 	}
 	return fmt.Sprintf("outside work hours until %s", ClockText(now, next))
 }

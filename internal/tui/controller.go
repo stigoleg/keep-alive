@@ -22,8 +22,12 @@ type Controller interface {
 	// has ended or the connection to it is lost.
 	Events() <-chan session.Event
 	SetActive(on bool) error
-	// Extend moves the end of a timed session; negative shortens it.
+	// Extend moves the end of the session; negative shortens it. A session
+	// without an end then ends d from now.
 	Extend(d time.Duration) error
+	// Pause pauses the session until Resume.
+	Pause() error
+	Resume() error
 	// Stop ends the session: a local one is stopped and its power hold
 	// released; an attached one is asked to stop.
 	Stop() error
@@ -74,6 +78,16 @@ func (c *localController) SetActive(on bool) error {
 
 func (c *localController) Extend(d time.Duration) error {
 	c.sess.Extend(d)
+	return nil
+}
+
+func (c *localController) Pause() error {
+	c.sess.Pause(0)
+	return nil
+}
+
+func (c *localController) Resume() error {
+	c.sess.Resume()
 	return nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -23,13 +24,30 @@ type evdevDevice struct {
 	name string
 }
 
+// evdevRescan is how often the observer looks for new input devices. Check
+// looks right before every burst, so this only keeps the status current.
+const evdevRescan = 10 * time.Second
+
 type evdevMonitor struct {
 	*inputState
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel  context.CancelFunc
+	done    chan struct{}
+	devices []evdevDevice
+	list    func() ([]evdevDevice, error)
 }
 
 func (*evdevMonitor) Name() string { return "evdev user input" }
+
+// Check looks for devices that have come or gone: a new unreadable keyboard
+// must invalidate coverage before another idle period is accepted.
+// Reopening also refreshes held state.
+func (m *evdevMonitor) Check(context.Context) error {
+	if current, err := m.list(); err != nil || !sameEvdevDevices(m.devices, current) {
+		m.fail(&Unavailable{Reason: "input devices changed; complete coverage must be refreshed", Hint: evdevHint})
+	}
+	return m.Snapshot().Err
+}
+
 func (m *evdevMonitor) Close() error {
 	m.cancel()
 	<-m.done
@@ -205,32 +223,46 @@ func openEvdevMonitorDevices(parent context.Context, list func() ([]evdevDevice,
 			}
 		}
 	}
+	wake, err := unix.Eventfd(0, unix.EFD_NONBLOCK|unix.EFD_CLOEXEC)
+	if err != nil {
+		closeFDs()
+		return nil, fmt.Errorf("cannot start the input-device observer: %w", err)
+	}
+	fds = append(fds, unix.PollFd{Fd: int32(wake), Events: unix.POLLIN})
 	ctx, cancel := context.WithCancel(parent)
-	m := &evdevMonitor{inputState: state, cancel: cancel, done: make(chan struct{})}
+	m := &evdevMonitor{inputState: state, cancel: cancel, done: make(chan struct{}), devices: devices, list: list}
+	woken := make(chan struct{})
+	stopWake := context.AfterFunc(ctx, func() {
+		defer close(woken)
+		_, _ = unix.Write(wake, binary.NativeEndian.AppendUint64(nil, 1))
+	})
 	go func() {
 		defer close(m.done)
 		defer closeFDs()
+		defer func() {
+			if !stopWake() {
+				<-woken // it writes to a descriptor closeFDs closes
+			}
+		}()
 		defer m.fail(&Unavailable{Reason: "input-device monitoring stopped", Hint: evdevHint})
-		nextScan := time.Now().Add(50 * time.Millisecond)
+		nextScan := time.Now().Add(evdevRescan)
 		buffer := make([]byte, 4096)
 		for ctx.Err() == nil {
-			// A new unreadable device invalidates coverage before another
-			// idle period is accepted. Reopening also refreshes held state.
-			if !time.Now().Before(nextScan) {
-				current, err := list()
-				if err != nil || !sameEvdevDevices(devices, current) {
-					m.fail(&Unavailable{Reason: "input devices changed; complete coverage must be refreshed", Hint: evdevHint})
+			wait := time.Until(nextScan)
+			if wait <= 0 {
+				if m.Check(ctx) != nil {
 					return
 				}
-				nextScan = time.Now().Add(50 * time.Millisecond)
+				wait = evdevRescan
+				nextScan = time.Now().Add(wait)
 			}
-			if _, err := unix.Poll(fds, 10); err != nil {
+			if _, err := unix.Poll(fds, int(wait/time.Millisecond)+1); err != nil {
 				if errors.Is(err, unix.EINTR) {
 					continue
 				}
 				return
 			}
-			for i, fd := range fds {
+			for i, fd := range fds[:len(devices)] {
 				if fd.Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
 					return
 				}

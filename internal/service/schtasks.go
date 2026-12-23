@@ -24,8 +24,10 @@ func (m *schtasks) Install(spec Spec) error {
 	if err := spec.validate(windowsAbs); err != nil {
 		return err
 	}
-	if st, _ := m.Status(); st.Running {
-		m.run.Run("schtasks", "/End", "/TN", TaskName) // IgnoreNew would keep the old instance
+	// IgnoreNew would keep the old instance. Its status is in the language
+	// of Windows, so end the task whether or not it seems to run.
+	if st, _ := m.Status(); st.Installed {
+		m.end()
 	}
 	f, err := os.CreateTemp(m.tempDir, "keepalive-task-*.xml")
 	if err != nil {
@@ -42,11 +44,33 @@ func (m *schtasks) Install(spec Spec) error {
 	if _, err := m.run.Run("schtasks", "/Create", "/TN", TaskName, "/XML", f.Name(), "/F"); err != nil {
 		return hinted(err, schtasksHint)
 	}
+	return m.start()
+}
+
+func (m *schtasks) Start() error {
+	if st, _ := m.Status(); !st.Installed {
+		return ErrNotInstalled
+	}
+	return m.start()
+}
+
+func (m *schtasks) Restart() error {
+	if st, _ := m.Status(); !st.Installed {
+		return ErrNotInstalled
+	}
+	m.end()
+	return m.start()
+}
+
+func (m *schtasks) start() error {
 	if _, err := m.run.Run("schtasks", "/Run", "/TN", TaskName); err != nil {
 		return hinted(err, schtasksHint)
 	}
 	return nil
 }
+
+// end ends the running task; it fails when none runs, which is fine.
+func (m *schtasks) end() { _, _ = m.run.Run("schtasks", "/End", "/TN", TaskName) }
 
 func (m *schtasks) Uninstall() error {
 	st, err := m.Status()
@@ -56,7 +80,7 @@ func (m *schtasks) Uninstall() error {
 	if !st.Installed {
 		return ErrNotInstalled
 	}
-	m.run.Run("schtasks", "/End", "/TN", TaskName) // fails when not running; Delete is what counts
+	m.end()
 	if _, err := m.run.Run("schtasks", "/Delete", "/TN", TaskName, "/F"); err != nil {
 		return hinted(err, schtasksHint)
 	}

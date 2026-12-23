@@ -10,5 +10,5 @@
                        starts Tue 08:00
  HOLDING   nothing while paused
 
- [a] activity  [s] stop  [?] help
+ [a] activity  [p] pause  [s] stop  [?]
  [q] quit

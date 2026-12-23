@@ -52,6 +52,10 @@ type Options struct {
 	// Warning is shown on Home, e.g. why the claim failed.
 	Warning error
 
+	// Title shows the state in the terminal's title. The caller restores the
+	// old title afterwards.
+	Title bool
+
 	// LogPath is the log file; LogEnabled says whether it is written.
 	LogPath    string
 	LogEnabled bool
@@ -126,6 +130,9 @@ type Model struct {
 	input inputState
 	dash  dashState
 
+	titled    bool   // Options.Title
+	lastTitle string // the title sent last
+
 	final string // why an autostarted session ended; printed after exit
 }
 
@@ -150,6 +157,7 @@ func New(o Options) Model {
 		claim:   o.Claim,
 		claimed: o.Claimed || o.Claim == nil,
 		slot:    &slot{onSession: o.OnSession},
+		titled:  o.Title,
 		home:    newHome(o.Base),
 		input:   newInputs(),
 	}
@@ -215,7 +223,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return tm, cmd
 	}
 	mm, pulse := mm.syncPulse()
-	return mm, tea.Batch(cmd, pulse)
+	mm, title := mm.syncTitle()
+	return mm, tea.Batch(cmd, pulse, title)
 }
 
 func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {

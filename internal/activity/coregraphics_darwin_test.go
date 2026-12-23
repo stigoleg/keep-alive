@@ -112,13 +112,31 @@ func TestCoreGraphicsInputMonitorReadOnly(t *testing.T) {
 	if err != nil {
 		t.Skipf("input monitoring is unavailable (no prompt): %v", err)
 	}
-	defer monitor.Close()
+	defer func() { _ = monitor.Close() }()
 	t.Logf("initial input held=%v generation=%d", monitor.Snapshot().Held, monitor.Snapshot().Generation)
 	for i := 0; i < 3; i++ {
 		time.Sleep(10 * time.Millisecond)
 		if snap := monitor.Snapshot(); snap.Err != nil {
 			t.Fatalf("observer failed: %v", snap.Err)
 		}
+	}
+	// It sleeps between events, so it must answer and stop when asked.
+	for range 20 {
+		start := time.Now()
+		if err := monitor.Check(context.Background()); err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if d := time.Since(start); d > 500*time.Millisecond {
+			t.Fatalf("Check took %v", d)
+		}
+	}
+	start := time.Now()
+	monitor.Close()
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Close took %v", d)
+	}
+	if monitor.Check(context.Background()) == nil {
+		t.Fatal("a closed observer still answers")
 	}
 }
 

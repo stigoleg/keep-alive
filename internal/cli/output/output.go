@@ -26,6 +26,7 @@ type Human struct {
 
 	lastBattery  session.Battery
 	lastPaused   session.Pause
+	lastUntil    time.Time // PausedUntil
 	lastEndsAt   time.Time
 	lastActivity activity.Status
 }
@@ -51,8 +52,8 @@ func (h *Human) Print(ev session.Event) error {
 
 func (h *Human) meaningful(ev session.Event) bool {
 	snap := ev.Snapshot
-	pausedChanged := snap.Paused != h.lastPaused
-	h.lastPaused = snap.Paused
+	pausedChanged := snap.Paused != h.lastPaused || !snap.PausedUntil.Equal(h.lastUntil)
+	h.lastPaused, h.lastUntil = snap.Paused, snap.PausedUntil
 	switch ev.Type {
 	case session.EventStarted:
 		h.lastEndsAt = snap.EndsAt
@@ -61,7 +62,7 @@ func (h *Human) meaningful(ev session.Event) bool {
 	case session.EventSnapshot:
 		changed := !snap.EndsAt.Equal(h.lastEndsAt)
 		h.lastEndsAt = snap.EndsAt
-		return changed
+		return changed || ev.Message != "" // the user paused or resumed
 	case session.EventBattery:
 		// A pause or resume always shows, a reading only when it changed.
 		changed := snap.Battery != h.lastBattery || pausedChanged
@@ -97,6 +98,10 @@ func (r *Run) Print(ev session.Event) error {
 	case session.EventStarted:
 		r.started = true
 	case session.EventWarning, session.EventSchedule:
+	case session.EventSnapshot: // only when the user pauses or resumes
+		if ev.Message == "" {
+			return nil
+		}
 	case session.EventActivity:
 		was := r.degraded
 		r.degraded = ev.Snapshot.Activity.State == activity.StateDegraded
@@ -132,6 +137,9 @@ func Text(ev session.Event) string {
 	case session.EventStarted:
 		return startedText(ev.Time, snap)
 	case session.EventSnapshot:
+		if ev.Message != "" { // the user paused or resumed
+			return ev.Message
+		}
 		return remainingText(snap)
 	case session.EventActivity:
 		return activityText(snap)
@@ -307,8 +315,11 @@ type JSONSnapshot struct {
 	InWindow      bool         `json:"in_window"`
 	NextChange    *string      `json:"next_change"`
 	Watching      string       `json:"watching"`
-	// Paused is "schedule" or "battery" while the session holds nothing.
+	// Paused is "schedule", "battery" or "user" while the session holds
+	// nothing.
 	Paused string `json:"paused"`
+	// PausedUntil is when a pause by the user ends on its own.
+	PausedUntil *string `json:"paused_until"`
 }
 
 // JSONActivity is the activity part of a JSONSnapshot.
@@ -369,6 +380,7 @@ func NewJSONSnapshot(snap session.Snapshot) JSONSnapshot {
 		NextChange:  timePtr(snap.NextChange),
 		Watching:    snap.Watching,
 		Paused:      string(snap.Paused),
+		PausedUntil: timePtr(snap.PausedUntil),
 	}
 	if !snap.EndsAt.IsZero() {
 		r := seconds(snap.Remaining)
@@ -426,6 +438,7 @@ func SnapshotFromJSON(js JSONSnapshot) session.Snapshot {
 		NextChange:  parseTimePtr(js.NextChange),
 		Watching:    js.Watching,
 		Paused:      session.Pause(js.Paused),
+		PausedUntil: parseTimePtr(js.PausedUntil),
 	}
 	if js.Remaining != nil {
 		snap.Remaining = time.Duration(*js.Remaining) * time.Second

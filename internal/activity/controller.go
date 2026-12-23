@@ -23,6 +23,9 @@ const (
 	// settleDelay gives the OS time to account for the burst before it is
 	// verified.
 	settleDelay = 200 * time.Millisecond
+	// monitorQuietFails is how many times in a row input monitoring that has
+	// worked may fail before it is reported as a problem.
+	monitorQuietFails = 2
 	// ineffectiveLimit consecutive bursts without effect mean degraded.
 	ineffectiveLimit = 2
 	// failLimit consecutive bursts that an input method fails to play mark
@@ -32,7 +35,14 @@ const (
 	cadenceJitter = 0.35
 )
 
-const userReason = "you are using the computer"
+// monitorRetry is how long to wait before input monitoring is opened again,
+// by the number of failures in a row; the last one repeats.
+var monitorRetry = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, reprobeInterval}
+
+const (
+	userReason = "you are using the computer"
+	heldReason = "a key or mouse button seems to be held down"
+)
 
 const (
 	// userCheckEvery is how many moves an absolute burst makes between
@@ -86,6 +96,9 @@ type controller struct {
 	monitorCancel    context.CancelFunc
 	nextMonitorProbe time.Time
 	monitorOpened    bool
+	monitorWorked    bool      // it has observed input at least once
+	monitorSince     time.Time // when it was last opened
+	monitorFails     int       // failures in a row
 	generation       uint64
 	resumeAfter      time.Time
 	armed            bool
@@ -115,10 +128,28 @@ func (c *controller) init() {
 	c.nextProbe = c.deps.clock.Now()
 }
 
-func (c *controller) monitorStatus(err error) {
+// monitorFailed plans the next attempt to observe input. Monitoring that has
+// worked usually fails for a moment only (a dock is plugged in, the computer
+// woke up), so the first attempts are quick and not reported as a problem.
+func (c *controller) monitorFailed(now time.Time, err error) {
+	c.monitorFails++
+	wait := monitorRetry[min(c.monitorFails, len(monitorRetry))-1]
+	c.nextMonitorProbe = now.Add(wait)
 	c.disarm()
 	reason, hint := explain(err)
+	if c.monitorWorked && c.monitorFails <= monitorQuietFails {
+		slog.Info("activity: input monitoring restarts", "reason", reason, "retry_in", wait)
+		c.publish(Status{State: StateWaitingIdle, Method: c.method(), Reason: "restarting input monitoring"})
+		return
+	}
 	c.publish(Status{State: StateDegraded, Reason: "user input monitoring unavailable: " + reason, Hint: hint})
+}
+
+func (c *controller) method() string {
+	if c.inj == nil {
+		return ""
+	}
+	return c.inj.Name()
 }
 
 func (c *controller) closeMonitor() {
@@ -132,22 +163,27 @@ func (c *controller) closeMonitor() {
 	}
 }
 
+// ensureMonitor reports whether input is being observed, and opens the
+// monitor when it is time to.
 func (c *controller) ensureMonitor(ctx context.Context, now time.Time) bool {
 	if c.monitor != nil {
-		if err := c.monitor.Snapshot().Err; err != nil {
-			c.monitorStatus(err)
-			c.closeMonitor()
-			c.nextMonitorProbe = now.Add(reprobeInterval)
-		} else {
+		err := c.monitor.Snapshot().Err
+		if err == nil {
+			c.monitorWorked = true
 			return true
 		}
+		c.closeMonitor()
+		if now.Sub(c.monitorSince) >= reprobeInterval {
+			c.monitorFails = 0 // it worked for a while: not the same problem
+		}
+		c.monitorFailed(now, err)
+		return false
 	}
 	if now.Before(c.nextMonitorProbe) {
 		return false
 	}
-	c.nextMonitorProbe = now.Add(reprobeInterval)
 	if c.deps.monitor == nil {
-		c.monitorStatus(&Unavailable{Reason: "no user input monitor on this system", Hint: c.deps.noIdleHint})
+		c.monitorFailed(now, &Unavailable{Reason: "no user input monitor on this system", Hint: c.deps.noIdleHint})
 		return false
 	}
 	firstAttempt := !c.monitorOpened
@@ -160,7 +196,9 @@ func (c *controller) ensureMonitor(ctx context.Context, now time.Time) bool {
 	stopStartup()
 	if err != nil {
 		cancel()
-		c.monitorStatus(err)
+		if ctx.Err() == nil {
+			c.monitorFailed(now, err)
+		}
 		return false
 	}
 	if ctx.Err() != nil {
@@ -168,7 +206,7 @@ func (c *controller) ensureMonitor(ctx context.Context, now time.Time) bool {
 		cancel()
 		return false
 	}
-	c.monitor, c.monitorCancel = monitor, cancel
+	c.monitor, c.monitorCancel, c.monitorSince = monitor, cancel, now
 	// Subscribe before reading the OS counter. Never seed after recovery: a
 	// gap in observation requires a fresh full idle wait.
 	snap := monitor.Snapshot()
@@ -191,11 +229,13 @@ func (c *controller) run(ctx context.Context) error {
 	t := c.deps.clock.NewTimer(c.step(ctx))
 	defer t.Stop()
 	for {
+		// Input only matters at once while simulating; until then the tick
+		// is enough, however busy the keyboard and mouse are.
 		var changed <-chan struct{}
-		if c.monitor != nil {
+		if c.armed && c.monitor != nil {
 			snap := c.monitor.Snapshot()
 			changed = snap.Changed
-			if c.armed && (snap.Generation != c.generation || snap.Held || snap.Err != nil) {
+			if snap.Generation != c.generation || snap.Held || snap.Err != nil {
 				t.Reset(c.step(ctx))
 				continue
 			}
@@ -233,43 +273,33 @@ func (c *controller) step(ctx context.Context) time.Duration {
 			return min(tickInterval, c.nextProbe.Sub(now))
 		}
 		c.nextProbe = now.Add(reprobeInterval)
-		inj, err := c.deps.open()
-		if err != nil {
-			reason, hint := explain(err)
-			c.publish(Status{State: StateDegraded, Reason: reason, Hint: hint})
-			return tickInterval
-		}
-		slog.Info("activity: input method", "method", inj.Name())
-		c.inj = inj
-		// Create virtual devices without emitting input before observation
-		// begins, so our own device arrival does not invalidate X11 coverage
-		// on the first burst.
-		if p, ok := inj.(interface{ Prepare(context.Context) error }); ok {
-			if err := p.Prepare(ctx); err != nil {
-				c.close()
+		if err := c.openInjector(ctx, now); err != nil {
+			if ctx.Err() == nil {
 				reason, hint := explain(err)
 				c.publish(Status{State: StateDegraded, Reason: reason, Hint: hint})
-				return tickInterval
 			}
+			return tickInterval
 		}
+		slog.Info("activity: input method", "method", c.inj.Name())
 	}
-	if !c.ensureMonitor(ctx, now) {
-		return tickInterval
-	}
-	if ctx.Err() != nil {
-		return tickInterval
-	}
-	c.recheckFailed(now)
-	method := c.inj.Name()
-
+	// The lock comes first: the lock screen may cut off input monitoring,
+	// which is no problem then.
 	if c.deps.lock != nil {
 		if locked, err := c.deps.lock.Locked(); err == nil && locked {
+			if c.monitor != nil && c.monitor.Snapshot().Err != nil {
+				c.closeMonitor()
+			}
 			c.disarm()
 			c.resumeAfter = now.Add(c.cfg.IdleThreshold)
-			c.publish(Status{State: StatePausedLocked, Method: method, Reason: "the screen is locked"})
+			c.publish(Status{State: StatePausedLocked, Method: c.inj.Name(), Reason: "the screen is locked"})
 			return tickInterval
 		}
 	}
+	if !c.ensureMonitor(ctx, now) || ctx.Err() != nil {
+		return tickInterval
+	}
+	c.recheckFailed(ctx, now)
+	method := c.inj.Name()
 	snap := c.monitor.Snapshot()
 	if snap.Err != nil {
 		c.ensureMonitor(ctx, now)
@@ -289,6 +319,9 @@ func (c *controller) step(ctx context.Context) time.Duration {
 				st = c.status
 				st.Idle = idle
 			}
+			if snap.Held && idle >= c.cfg.IdleThreshold {
+				st.State, st.Reason = StateWaitingIdle, heldReason
+			}
 			c.publish(st)
 			return tickInterval
 		}
@@ -306,6 +339,47 @@ func (c *controller) step(ctx context.Context) time.Duration {
 	return c.untilNextBurst()
 }
 
+// openInjector opens the first input method that can start. One that cannot
+// is left out for a minute, like a method that fails to play.
+func (c *controller) openInjector(ctx context.Context, now time.Time) error {
+	inj, err := c.deps.open()
+	if err != nil {
+		return err
+	}
+	for {
+		perr := prepare(ctx, inj)
+		if perr == nil {
+			c.inj = inj
+			return nil
+		}
+		_ = inj.Close()
+		if err == nil {
+			err = perr // the first method's failure explains the most
+		}
+		if ctx.Err() != nil || c.deps.next == nil {
+			return err
+		}
+		c.failed[inj.Name()] = now
+		c.recheck = now.Add(reprobeInterval)
+		slog.Warn("activity: input method cannot start; trying the next one", "method", inj.Name(), "err", perr)
+		next, nerr := c.deps.next(c.recentlyFailed(now))
+		if nerr != nil {
+			return err
+		}
+		inj = next
+	}
+}
+
+// prepare creates virtual devices without emitting input before observation
+// begins, so our own device's arrival does not invalidate X11 coverage in the
+// middle of a burst.
+func prepare(ctx context.Context, inj Injector) error {
+	if p, ok := inj.(interface{ Prepare(context.Context) error }); ok {
+		return p.Prepare(ctx)
+	}
+	return nil
+}
+
 func (c *controller) disarm() {
 	c.armed = false
 	c.lastBurst = time.Time{}
@@ -315,6 +389,13 @@ func (c *controller) disarm() {
 // burst plays one burst and verifies that it reset the idle counter.
 func (c *controller) burst(ctx context.Context) {
 	if ctx.Err() != nil {
+		return
+	}
+	// Between bursts the observer may have stopped without a word.
+	if err := c.monitor.Check(ctx); err != nil {
+		if ctx.Err() == nil {
+			c.ensureMonitor(ctx, c.deps.clock.Now())
+		}
 		return
 	}
 	secBefore, secOK := c.readSecondary()
@@ -453,7 +534,7 @@ func (c *controller) play(ctx context.Context) error {
 			delete(c.failed, c.inj.Name())
 			return nil
 		}
-		if ctx.Err() != nil || errors.Is(err, errUserMoved) || isMonitorFailure(err) || !c.failover() {
+		if ctx.Err() != nil || errors.Is(err, errUserMoved) || isMonitorFailure(err) || !c.failover(ctx) {
 			return err
 		}
 	}
@@ -463,7 +544,7 @@ func (c *controller) play(ctx context.Context) error {
 // for a method that failed before) it marks the method failed and switches
 // to the next available one; it reports whether it switched. Without
 // another method the failed one stays in use.
-func (c *controller) failover() bool {
+func (c *controller) failover(ctx context.Context) bool {
 	c.errs++
 	name := c.inj.Name()
 	_, failedBefore := c.failed[name]
@@ -473,20 +554,24 @@ func (c *controller) failover() bool {
 	now := c.deps.clock.Now()
 	c.failed[name] = now
 	c.recheck = now.Add(reprobeInterval)
-	inj, err := c.deps.next(c.recentlyFailed(now))
-	if err != nil {
-		return false
+	for ctx.Err() == nil {
+		inj, err := c.deps.next(c.recentlyFailed(now))
+		if err != nil {
+			return false
+		}
+		slog.Warn("activity: input method failed; trying the next one", "failed", name, "method", inj.Name())
+		if c.switchTo(ctx, inj, now) {
+			return true
+		}
 	}
-	slog.Warn("activity: input method failed; trying the next one", "failed", name, "method", inj.Name())
-	c.switchTo(inj)
-	return true
+	return false
 }
 
 // recheckFailed gives methods that failed a minute ago another chance: the
 // first available method that has not failed since takes over if it is
 // not the current one. A retried method that fails once more is dropped
 // again at once.
-func (c *controller) recheckFailed(now time.Time) {
+func (c *controller) recheckFailed(ctx context.Context, now time.Time) {
 	if c.deps.next == nil || len(c.failed) == 0 || now.Before(c.recheck) {
 		return
 	}
@@ -500,7 +585,7 @@ func (c *controller) recheckFailed(now time.Time) {
 		return
 	}
 	slog.Info("activity: trying an input method again", "method", inj.Name())
-	c.switchTo(inj)
+	c.switchTo(ctx, inj, now)
 }
 
 func (c *controller) recentlyFailed(now time.Time) func(string) bool {
@@ -510,11 +595,20 @@ func (c *controller) recentlyFailed(now time.Time) func(string) bool {
 	}
 }
 
-func (c *controller) switchTo(inj Injector) {
+// switchTo replaces the input method with inj, unless inj cannot start; it
+// reports whether it did.
+func (c *controller) switchTo(ctx context.Context, inj Injector, now time.Time) bool {
+	if err := prepare(ctx, inj); err != nil {
+		slog.Warn("activity: input method cannot start", "method", inj.Name(), "err", err)
+		c.failed[inj.Name()] = now
+		_ = inj.Close()
+		return false
+	}
 	c.close()
 	c.inj = inj
 	c.errs, c.misses = 0, 0
 	c.armedSt.Method = inj.Name()
+	return true
 }
 
 func (c *controller) playOnce(ctx context.Context) error {

@@ -35,6 +35,7 @@ func flags(t *testing.T, args ...string) *pflag.FlagSet {
 	var d DurationValue
 	fs.VarP(&d, "duration", "d", "")
 	fs.IntP("battery", "b", 0, "")
+	fs.String("profile", "", "")
 	fs.BoolP("active", "a", false, "")
 	fs.Duration("active-idle", 0, "")
 	fs.Duration("active-interval", 0, "")
@@ -297,7 +298,7 @@ func TestPathFor(t *testing.T) {
 
 func TestInitWritesTemplateAndRefusesOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.toml")
-	if err := Init(path, false); err != nil {
+	if _, err := Init(path, false); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -307,11 +308,11 @@ func TestInitWritesTemplateAndRefusesOverwrite(t *testing.T) {
 	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("file mode = %o, want 600", perm)
 	}
-	if err := Init(path, false); err == nil {
+	if _, err := Init(path, false); err == nil {
 		t.Fatal("Init overwrote an existing file without force")
 	}
-	if err := Init(path, true); err != nil {
-		t.Fatalf("Init with force: %v", err)
+	if backup, err := Init(path, true); err != nil || backup != "" {
+		t.Fatalf("Init with force over the untouched template: backup %q, %v", backup, err)
 	}
 
 	// The template as written parses to defaults ...
@@ -325,7 +326,7 @@ func TestInitWritesTemplateAndRefusesOverwrite(t *testing.T) {
 
 	// ... and every documented key parses when uncommented.
 	body, _ := os.ReadFile(path)
-	uncomment := regexp.MustCompile(`(?m)^# ([a-z_]+ = .*)$`)
+	uncomment := regexp.MustCompile(`(?m)^# (\[profiles\.work\]|[a-z_]+ = .*)$`)
 	enabled := uncomment.ReplaceAllString(string(body), "$1")
 	r, err = Resolve(Options{Path: writeFile(t, enabled), Env: env(nil)})
 	if err != nil {
@@ -389,5 +390,129 @@ func TestShowDescribesTheNotifyDefault(t *testing.T) {
 	}
 	if out := r.TOML(); !strings.Contains(out, "notify = false") {
 		t.Fatalf("an explicit notify is not shown:\n%s", out)
+	}
+}
+
+func TestInitWithForceKeepsTheOldFile(t *testing.T) {
+	const mine = "battery = 20\n"
+	path := writeFile(t, mine)
+	backup, err := Init(path, true)
+	if err != nil || backup != path+".bak" {
+		t.Fatalf("backup %q, %v", backup, err)
+	}
+	if old, err := os.ReadFile(backup); err != nil || string(old) != mine {
+		t.Fatalf("backup holds %q, %v", old, err)
+	}
+	if now, err := os.ReadFile(path); err != nil || string(now) != Template {
+		t.Fatalf("template not written: %v", err)
+	}
+	// A second run finds the template and leaves the backup alone.
+	if again, err := Init(path, true); err != nil || again != "" {
+		t.Fatalf("second Init: backup %q, %v", again, err)
+	}
+	if old, err := os.ReadFile(backup); err != nil || string(old) != mine {
+		t.Fatalf("backup after the second Init holds %q, %v", old, err)
+	}
+}
+
+const profileFile = `battery = 20
+schedule = "mon-fri 09:00-17:00"
+active_idle = "90s"
+
+[profiles.work]
+active = true
+active_idle = "5m"
+
+[profiles.travel]
+battery = 0
+schedule = ""
+duration = "2h"
+`
+
+func TestProfiles(t *testing.T) {
+	path := writeFile(t, profileFile)
+	resolve := func(vars map[string]string, args ...string) (Resolved, error) {
+		return Resolve(Options{Path: path, Env: env(vars), Flags: flags(t, args...)})
+	}
+	r, err := resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Profile != "" || strings.Join(r.Profiles, ",") != "travel,work" || r.Active || r.Battery != 20 {
+		t.Fatalf("without a profile: %+v", r)
+	}
+
+	// A profile changes what it names; the variables and flags win over it.
+	r, err = resolve(map[string]string{"KEEPALIVE_ACTIVE_IDLE": "4m"}, "--profile", "work", "-b", "30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Profile != "work" || !r.Active || r.ActiveIdle != 4*time.Minute || r.Battery != 30 || r.Schedule != "mon-fri 09:00-17:00" {
+		t.Fatalf("work: %+v", r)
+	}
+	for k, want := range map[string]Source{"active": SourceProfile, "active_idle": SourceEnv, "battery": SourceFlag, "schedule": SourceFile, "log": SourceDefault} {
+		if r.Sources[k] != want {
+			t.Errorf("%s comes from %s, want %s", k, r.Sources[k], want)
+		}
+	}
+	if out := r.TOML(); !strings.Contains(out, "# Profiles: travel, work\n# Profile in use: work\n") || !strings.Contains(out, "# profile\n") {
+		t.Errorf("config show:\n%s", out)
+	}
+
+	// 0 and "" turn off what the file sets, and the variable chooses too.
+	r, err = resolve(map[string]string{"KEEPALIVE_PROFILE": "travel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Battery != 0 || r.Schedule != "" || r.Duration != 2*time.Hour || r.ActiveIdle != 90*time.Second {
+		t.Fatalf("travel: %+v", r)
+	}
+	if r, err = resolve(map[string]string{"KEEPALIVE_PROFILE": "travel"}, "--profile", "work"); err != nil || r.Profile != "work" {
+		t.Fatalf("the flag does not win: %q, %v", r.Profile, err)
+	}
+	if r, err = resolve(map[string]string{"KEEPALIVE_PROFILE": "travel"}, "--profile", ""); err != nil || r.Profile != "" {
+		t.Fatalf("an empty flag does not turn it off: %q, %v", r.Profile, err)
+	}
+
+	if names := strings.Join(ProfileNames(path), ","); names != "travel,work" {
+		t.Errorf("ProfileNames = %s", names)
+	}
+	if names := ProfileNames(filepath.Join(t.TempDir(), "none.toml")); len(names) != 0 {
+		t.Errorf("ProfileNames without a file = %v", names)
+	}
+}
+
+func TestProfileErrors(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none.toml")
+	for _, tt := range []struct {
+		name, file, path string
+		vars             map[string]string
+		args             []string
+		want             []string
+	}{
+		{name: "unknown", file: profileFile, args: []string{"--profile", "wrk"}, want: []string{"--profile: ", `no profile "wrk"`, "travel, work"}},
+		{name: "unknown from the environment", file: profileFile, vars: map[string]string{"KEEPALIVE_PROFILE": "wrk"}, want: []string{"KEEPALIVE_PROFILE: "}},
+		{name: "none in the file", file: "battery = 20\n", args: []string{"--profile", "work"}, want: []string{"has no [profiles.work] table"}},
+		{name: "no file", path: missing, args: []string{"--profile", "work"}, want: []string{"there is no config file"}},
+		{name: "unknown key", file: "[profiles.work]\nbatery = 20\n", want: []string{"profile work: ", `unknown key "batery"`}},
+		{name: "bad value", file: "[profiles.work]\nbattery = 200\n", want: []string{"profile work: battery: "}},
+		{name: "not a table", file: "[profiles]\nbattery = 20\n", want: []string{"profiles.battery: want a table"}},
+		{name: "not tables", file: "profiles = 3\n", want: []string{"[profiles.work]"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := tt.path
+			if path == "" {
+				path = writeFile(t, tt.file)
+			}
+			_, err := Resolve(Options{Path: path, Env: env(tt.vars), Flags: flags(t, tt.args...)})
+			if err == nil {
+				t.Fatal("no error")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q lacks %q", err, want)
+				}
+			}
+		})
 	}
 }

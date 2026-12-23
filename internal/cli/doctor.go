@@ -226,14 +226,14 @@ func buildDoctor(f doctorFacts) doctorReport {
 	case f.Service.Restarts >= restartingRepeatedly:
 		s.add(f.ServiceName, checkWarn,
 			joinDetail(fmt.Sprintf("restarting repeatedly (%d restarts); %s", f.Service.Restarts, f.Service.Detail), f.Service.Path),
-			serviceLogHint(f.ServiceName)+`, fix the cause, then run "keepalive service install" again`)
+			serviceLogHint(f.ServiceName)+`, fix the cause, then run "keepalive service restart"`)
 	case f.Service.Running:
 		s.add(f.ServiceName, checkOK, joinDetail(f.Service.Detail, f.Service.Path), "")
 	case f.ServiceName == "XDG autostart":
 		s.add(f.ServiceName, checkOK, joinDetail(f.Service.Detail, f.Service.Path), "")
 	default:
 		s.add(f.ServiceName, checkWarn, joinDetail(f.Service.Detail, f.Service.Path),
-			`reinstall it with "keepalive service install", or read its log`)
+			`start it with "keepalive service start", or read its log`)
 	}
 
 	s = r.section("Running instance")
@@ -336,7 +336,10 @@ func instanceCheck(s *doctorSection, st ipc.Status, now time.Time) {
 			detail = fmt.Sprintf("running since %s (%s, pid %d)", session.ClockText(now.Local(), t.Local()), orDefault(st.Origin, "terminal"), st.PID)
 		}
 	}
-	if snap.Active {
+	switch {
+	case snap.Paused != "":
+		detail += ", paused"
+	case snap.Active:
 		detail += ", active: " + output.ActivityText(activity.Status{
 			State: activity.State(snap.Activity.State), Method: snap.Activity.Method, Reason: snap.Activity.Reason,
 		}, false)

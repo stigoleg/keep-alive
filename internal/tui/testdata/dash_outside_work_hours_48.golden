@@ -11,4 +11,5 @@
 │                             starts Tue 08:00 │
 │ HOLDING   nothing outside the work hours     │
 ╰──────────────────────────────────────────────╯
- [a] activity off  [s] stop  [?] help  [q] quit
+ [a] activity  [p] pause  [s] stop  [?]
+ [q] quit

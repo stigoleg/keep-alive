@@ -6,8 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 )
+
+// userRuntimeDir is where systemd-logind keeps the users' runtime
+// directories; "" where there is none. A variable for tests.
+var userRuntimeDir = map[string]string{"linux": "/run/user"}[runtime.GOOS]
 
 // maxSocketPath is sizeof(sun_path); the path plus its NUL must fit.
 const maxSocketPath = len(syscall.RawSockaddrUnix{}.Path)

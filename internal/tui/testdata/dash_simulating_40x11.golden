@@ -6,5 +6,5 @@
                              ends 16:00
  BATTERY   ━━━━━━━━─── 76% stops at 20%
  WATCHING  zoom
- [a] activity  [+/-] 15 min  [s] stop
- [?] help  [q] quit
+ [a] activity  [p] pause  [+/-] 15m
+ [s] stop  [?]  [q] quit

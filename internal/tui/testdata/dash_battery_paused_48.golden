@@ -8,4 +8,5 @@
 │ BATTERY   ━───── 18% paused — resumes at 25% │
 │ HOLDING   nothing while the battery is low   │
 ╰──────────────────────────────────────────────╯
- [a] activity off  [s] stop  [?] help  [q] quit
+ [a] activity  [p] pause  [s] stop  [?]
+ [q] quit

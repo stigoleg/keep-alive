@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ type fakeController struct {
 	stops   []session.Reason
 	actives []bool
 	extends []time.Duration
+	other   []string // the remaining commands
 	subs    map[chan session.Event]struct{}
 	ended   bool
 }
@@ -67,6 +69,20 @@ func (f *fakeController) Stop(r session.Reason) {
 	f.stops = append(f.stops, r)
 }
 
+// waitStop waits for Stop: the server answers before it calls it.
+func (f *fakeController) waitStop(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		n := len(f.stops)
+		f.mu.Unlock()
+		if n > 0 {
+			return
+		}
+	}
+	t.Fatal("Stop was not called")
+}
+
 func (f *fakeController) SetActive(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -77,6 +93,24 @@ func (f *fakeController) Extend(d time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.extends = append(f.extends, d)
+}
+
+func (f *fakeController) SetEnd(t time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.other = append(f.other, "end "+t.UTC().Format(time.RFC3339))
+}
+
+func (f *fakeController) Pause(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.other = append(f.other, "pause "+d.String())
+}
+
+func (f *fakeController) Resume() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.other = append(f.other, "resume")
 }
 
 func (f *fakeController) Subscribe() (<-chan session.Event, func()) {
@@ -158,7 +192,14 @@ var testInfo = ServerInfo{PID: 4242, Version: "2.0.0-test", Origin: OriginServic
 // serve starts a server for c and stops it at cleanup.
 func serve(t *testing.T, c Controller) *Server {
 	t.Helper()
-	srv, err := Listen(testInfo)
+	return serveAs(t, c, testInfo.Origin)
+}
+
+func serveAs(t *testing.T, c Controller, origin string) *Server {
+	t.Helper()
+	info := testInfo
+	info.Origin = origin
+	srv, err := Listen(info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,22 +269,31 @@ func TestCommands(t *testing.T) {
 	runtimeDir(t)
 	noLeaks(t)
 	f := newFake()
-	serve(t, f)
+	serveAs(t, f, OriginTerminal)
 	c, ctx := dial(t), ctxTimeout(t)
+	end := time.Date(2026, 10, 4, 17, 0, 0, 0, time.UTC)
 
 	for _, step := range []func() error{
 		func() error { return c.SetActive(ctx, false) },
 		func() error { return c.SetActive(ctx, true) },
 		func() error { return c.Extend(ctx, 15*time.Minute) },
 		func() error { return c.Extend(ctx, -5*time.Minute) },
+		func() error { return c.SetEnd(ctx, end) },
+		func() error { return c.Pause(ctx, 90*time.Minute) },
+		func() error { return c.Pause(ctx, 0) },
+		func() error { return c.Resume(ctx) },
 		func() error { return c.Stop(ctx) },
 	} {
 		if err := step(); err != nil {
 			t.Fatal(err)
 		}
 	}
+	f.waitStop(t)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if got := strings.Join(f.other, ","); got != "end 2026-10-04T17:00:00Z,pause 1h30m0s,pause 0s,resume" {
+		t.Errorf("other calls = %s", got)
+	}
 	if len(f.actives) != 2 || f.actives[0] || !f.actives[1] {
 		t.Errorf("SetActive calls = %v", f.actives)
 	}
@@ -514,17 +564,21 @@ func TestMalformedRequests(t *testing.T) {
 	sock := filepath.Join(dir, SocketName)
 
 	tests := map[string]struct{ line, want string }{
-		"not json":         {"hello\n", "malformed request"},
-		"array":            {"[1,2]\n", "malformed request"},
-		"no version":       {`{"cmd":"status"}` + "\n", "unsupported protocol version 0"},
-		"future version":   {`{"v":2,"cmd":"status"}` + "\n", "unsupported protocol version 2"},
-		"unknown command":  {`{"v":1,"cmd":"reboot"}` + "\n", `unknown command "reboot"`},
-		"missing command":  {`{"v":1}` + "\n", `unknown command ""`},
-		"active missing":   {`{"v":1,"cmd":"set_active"}` + "\n", `"active"`},
-		"seconds missing":  {`{"v":1,"cmd":"extend"}` + "\n", `"seconds"`},
-		"seconds overflow": {`{"v":1,"cmd":"extend","seconds":9223372036854775807}` + "\n", "out of range"},
-		"seconds float":    {`{"v":1,"cmd":"extend","seconds":1.5}` + "\n", "malformed request"},
-		"too large":        {strings.Repeat("x", MaxRequestSize+10) + "\n", "request too large"},
+		"not json":           {"hello\n", "malformed request"},
+		"array":              {"[1,2]\n", "malformed request"},
+		"no version":         {`{"cmd":"status"}` + "\n", "unsupported protocol version 0"},
+		"future version":     {`{"v":2,"cmd":"status"}` + "\n", "unsupported protocol version 2"},
+		"unknown command":    {`{"v":1,"cmd":"reboot"}` + "\n", `unknown command "reboot"`},
+		"missing command":    {`{"v":1}` + "\n", `unknown command ""`},
+		"active missing":     {`{"v":1,"cmd":"set_active"}` + "\n", `"active"`},
+		"seconds missing":    {`{"v":1,"cmd":"extend"}` + "\n", `"seconds"`},
+		"seconds overflow":   {`{"v":1,"cmd":"extend","seconds":9223372036854775807}` + "\n", "out of range"},
+		"seconds float":      {`{"v":1,"cmd":"extend","seconds":1.5}` + "\n", "malformed request"},
+		"end missing":        {`{"v":1,"cmd":"set_end"}` + "\n", `"until"`},
+		"end malformed":      {`{"v":1,"cmd":"set_end","until":"17:00"}` + "\n", "malformed request"},
+		"pause negative":     {`{"v":1,"cmd":"pause","seconds":-5}` + "\n", "must be positive"},
+		"service has no end": {`{"v":1,"cmd":"extend","seconds":60}` + "\n", "no end time"},
+		"too large":          {strings.Repeat("x", MaxRequestSize+10) + "\n", "request too large"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -551,9 +605,10 @@ func TestMalformedRequests(t *testing.T) {
 	if err != nil || !strings.Contains(string(reply), `"ok":true`) {
 		t.Fatalf("unterminated request: %q, %v", reply, err)
 	}
+	f.waitStop(t)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.stops) != 1 || len(f.extends) != 0 || len(f.actives) != 0 {
+	if len(f.stops) != 1 || len(f.extends) != 0 || len(f.actives) != 0 || len(f.other) != 0 {
 		t.Fatalf("malformed requests reached the controller: stops %v extends %v actives %v", f.stops, f.extends, f.actives)
 	}
 }
@@ -587,7 +642,7 @@ func TestConcurrentClients(t *testing.T) {
 	runtimeDir(t)
 	noLeaks(t)
 	f := newFake()
-	serve(t, f)
+	serveAs(t, f, OriginTerminal)
 	c, ctx := dial(t), ctxTimeout(t)
 
 	var wg sync.WaitGroup
@@ -646,6 +701,8 @@ func TestRemoteErrorIsTyped(t *testing.T) {
 }
 
 func TestRuntimeDirResolution(t *testing.T) {
+	defer func(old string) { userRuntimeDir = old }(userRuntimeDir)
+	userRuntimeDir = ""
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	cache := func() (string, error) { return "/home/u/.cache", nil }
 	resolveDirReal := resolveDir
@@ -731,6 +788,39 @@ func TestRealPath(t *testing.T) {
 	} {
 		if got := realPath(in); got != filepath.Clean(want) {
 			t.Errorf("realPath(%q) = %q, want %q", in, got, filepath.Clean(want))
+		}
+	}
+}
+
+// TestOlderInstance: 2.0 answers commands it does not know with an error,
+// which has to become a message about the version.
+func TestOlderInstance(t *testing.T) {
+	dir := runtimeDir(t)
+	ln, err := net.Listen("unix", filepath.Join(dir, SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			line, _ := bufio.NewReader(conn).ReadBytes('\n')
+			var req struct{ Cmd string }
+			if json.Unmarshal(line, &req) == nil {
+				fmt.Fprintf(conn, `{"v":1,"ok":false,"error":"unknown command \"%s\""}`+"\n", req.Cmd)
+			}
+			conn.Close()
+		}
+	}()
+	c, ctx := dial(t), ctxTimeout(t)
+	for name, err := range map[string]error{
+		"pause": c.Pause(ctx, 0), "resume": c.Resume(ctx), "set_end": c.SetEnd(ctx, time.Now()),
+	} {
+		if !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%s: %v, want ErrUnsupported", name, err)
 		}
 	}
 }

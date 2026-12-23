@@ -746,3 +746,136 @@ func TestCommandErrorAndTimeout(t *testing.T) {
 		t.Fatalf("stdout = %q, %v", out, err)
 	}
 }
+
+func TestLaunchdStartAndRestart(t *testing.T) {
+	loaded := false
+	f := &fakeRunner{}
+	f.respond = func(cmd []string) (string, error) {
+		switch cmd[1] {
+		case "print":
+			if !loaded {
+				return "", failed("Could not find service")
+			}
+		case "bootout":
+			loaded = false
+		case "bootstrap":
+			loaded = true
+		}
+		return "", nil
+	}
+	m := newLaunchd(t, f)
+	if err := m.Start(); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("start without a service: %v", err)
+	}
+	if err := m.Restart(); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("restart without a service: %v", err)
+	}
+	if err := m.Install(Spec{Executable: "/opt/homebrew/bin/keepalive", Args: []string{"-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(m.path())
+
+	f.calls = nil
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, f, "launchctl print "+target, "launchctl kickstart "+target)
+
+	f.calls = nil
+	if err := m.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, f,
+		"launchctl print "+target,
+		"launchctl bootout "+target,
+		"launchctl print "+target,
+		"launchctl bootstrap gui/501 "+m.path())
+
+	// Unloaded, for example with launchctl bootout.
+	f.calls, loaded = nil, false
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, f, "launchctl print "+target, "launchctl print "+target, "launchctl bootstrap gui/501 "+m.path())
+	if after, _ := os.ReadFile(m.path()); !bytes.Equal(before, after) {
+		t.Fatal("the installed settings changed")
+	}
+}
+
+func TestSystemdStartAndRestart(t *testing.T) {
+	f := &fakeRunner{respond: systemdUp("inactive")}
+	m := newSystemd(t, f)
+	if err := m.Start(); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("start without a service: %v", err)
+	}
+	if err := m.Install(Spec{Executable: "/usr/bin/keepalive"}); err != nil {
+		t.Fatal(err)
+	}
+	for verb, run := range map[string]func() error{"start": m.Start, "restart": m.Restart} {
+		f.calls = nil
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.commands(); !slices.Equal(got[len(got)-3:], []string{
+			"systemctl --user daemon-reload",
+			"systemctl --user reset-failed keepalive.service",
+			"systemctl --user " + verb + " keepalive.service",
+		}) {
+			t.Fatalf("%s ran %q", verb, got)
+		}
+	}
+}
+
+func TestAutostartCannotStartNow(t *testing.T) {
+	m := newSystemd(t, &fakeRunner{respond: func([]string) (string, error) {
+		return "", failed("Failed to connect to bus: No medium found")
+	}})
+	if err := m.Restart(); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("restart without a service: %v", err)
+	}
+	if err := m.Install(Spec{Executable: "/usr/bin/keepalive"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(); err == nil || !strings.Contains(err.Error(), "only starts at login") || Hint(err) == "" {
+		t.Fatalf("error %v, hint %q", err, Hint(err))
+	}
+}
+
+func TestSchtasksStartAndRestart(t *testing.T) {
+	gone := newSchtasks(&fakeRunner{respond: func([]string) (string, error) {
+		return "", failed("ERROR: The system cannot find the file specified.")
+	}})
+	for _, run := range []func() error{gone.Start, gone.Restart} {
+		if err := run(); !errors.Is(err, ErrNotInstalled) {
+			t.Fatalf("without a task: %v", err)
+		}
+	}
+	f := &fakeRunner{respond: func([]string) (string, error) { return queryRunning, nil }}
+	m := newSchtasks(f)
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, f, "schtasks /Query /TN keepalive /FO LIST /V", "schtasks /Run /TN keepalive")
+	f.calls = nil
+	if err := m.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	assertCalls(t, f, "schtasks /Query /TN keepalive /FO LIST /V", "schtasks /End /TN keepalive", "schtasks /Run /TN keepalive")
+}
+
+// TestSchtasksReinstallOnOtherLanguages: "Running" is translated, so the
+// status cannot tell whether the old task has to be ended.
+func TestSchtasksReinstallOnOtherLanguages(t *testing.T) {
+	f := &fakeRunner{respond: func(cmd []string) (string, error) {
+		if cmd[1] == "/Query" {
+			return "Aufgabenname:   \\keepalive\nStatus:         Wird ausgeführt\n", nil
+		}
+		return "", nil
+	}}
+	if err := newSchtasks(f).Install(windowsSpec); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.commands(); len(got) != 4 || got[1] != "schtasks /End /TN keepalive" {
+		t.Fatalf("commands = %q", got)
+	}
+}

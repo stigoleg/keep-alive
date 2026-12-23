@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -78,10 +79,44 @@ func (c *Client) SetActive(ctx context.Context, on bool) error {
 	return err
 }
 
-// Extend moves the session's end by d (whole seconds; negative shortens).
+// Extend moves the session's end by d (whole seconds; negative shortens). A
+// session without an end then ends d from now; an instance older than 2.1
+// ignores it instead.
 func (c *Client) Extend(ctx context.Context, d time.Duration) error {
 	secs := int64(d / time.Second)
 	_, _, err := c.roundTrip(ctx, request{Cmd: cmdExtend, Seconds: &secs})
+	return err
+}
+
+// SetEnd makes the session end at t. Like Pause and Resume it returns
+// ErrUnsupported when the instance is older than 2.1.
+func (c *Client) SetEnd(ctx context.Context, t time.Time) error {
+	return c.newer(ctx, request{Cmd: cmdSetEnd, Until: &t})
+}
+
+// Pause pauses the session for d (whole seconds), or until Resume when d is
+// zero.
+func (c *Client) Pause(ctx context.Context, d time.Duration) error {
+	req := request{Cmd: cmdPause}
+	if d > 0 {
+		secs := max(int64(d/time.Second), 1)
+		req.Seconds = &secs
+	}
+	return c.newer(ctx, req)
+}
+
+// Resume ends a pause.
+func (c *Client) Resume(ctx context.Context) error {
+	return c.newer(ctx, request{Cmd: cmdResume})
+}
+
+// newer sends a command that versions before 2.1 do not know.
+func (c *Client) newer(ctx context.Context, req request) error {
+	_, _, err := c.roundTrip(ctx, req)
+	var re *RemoteError
+	if errors.As(err, &re) && strings.HasPrefix(re.Message, unknownCommand) {
+		return ErrUnsupported
+	}
 	return err
 }
 
