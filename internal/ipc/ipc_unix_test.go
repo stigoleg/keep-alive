@@ -7,12 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const helperEnv = "KEEPALIVE_IPC_TEST_SERVER"
@@ -259,4 +263,128 @@ func TestPrivateSubdirSymlinkIsRefused(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "symlinks are refused") {
 		t.Fatalf("error %q does not say why", err)
 	}
+}
+
+// TestDeletedFilesComeBack: a cache cleaner deletes the socket and the lock
+// of a running instance.
+func TestDeletedFilesComeBack(t *testing.T) {
+	defer func(old time.Duration) { repairInterval = old }(repairInterval)
+	repairInterval = 10 * time.Millisecond
+	dir := runtimeDir(t)
+	noLeaks(t)
+	serve(t, newFake())
+
+	answers := func(what string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			c, err := Dial(ctxTimeout(t))
+			if err == nil {
+				if _, err = c.Status(ctxTimeout(t)); err == nil {
+					break
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no answer after deleting %s: %v", what, err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		var ar *AlreadyRunningError
+		if srv, err := Listen(testInfo); !errors.As(err, &ar) {
+			if err == nil {
+				srv.Close()
+			}
+			t.Fatalf("a second instance could start after deleting %s: %v", what, err)
+		}
+	}
+	answers("nothing")
+	os.Remove(filepath.Join(dir, SocketName))
+	answers("the socket")
+	os.Remove(filepath.Join(dir, LockName))
+	os.Remove(filepath.Join(dir, SocketName))
+	answers("both")
+	os.RemoveAll(dir)
+	answers("the directory")
+}
+
+// TestRepairLeavesAnotherInstanceAlone: when another instance took over the
+// files before the repair, they are its files.
+func TestRepairLeavesAnotherInstanceAlone(t *testing.T) {
+	dir := runtimeDir(t)
+	old, err := Listen(testInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(dir, LockName))
+	other, err := Listen(ServerInfo{PID: 77})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := old.repair(); err == nil {
+		t.Fatal("repair took the lock of another instance")
+	}
+	old.Close()
+	if _, err := os.Stat(filepath.Join(dir, SocketName)); err != nil {
+		t.Fatalf("closing the old instance removed the new one's socket: %v", err)
+	}
+}
+
+// brokenListener fails to accept a few times before it works.
+type brokenListener struct {
+	net.Listener
+	failures atomic.Int32
+}
+
+func (l *brokenListener) Accept() (net.Conn, error) {
+	if l.failures.Add(-1) >= 0 {
+		return nil, syscall.EMFILE
+	}
+	return l.Listener.Accept()
+}
+
+func TestServeSurvivesFailedAccepts(t *testing.T) {
+	runtimeDir(t)
+	srv, err := Listen(testInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := &brokenListener{Listener: srv.ln}
+	ln.failures.Store(4)
+	srv.ln = ln
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), newFake()) }()
+	if _, err := dial(t).Status(ctxTimeout(t)); err != nil {
+		t.Fatalf("status after failed accepts: %v", err)
+	}
+	srv.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}
+
+func TestRuntimeDirWithoutXDG(t *testing.T) {
+	defer func(old string) { userRuntimeDir = old }(userRuntimeDir)
+	userRuntimeDir = t.TempDir()
+	env := func(string) string { return "" }
+	cache := func() (string, error) { return "/home/u/.cache", nil }
+	real := func(p string) string { return p }
+	want := func(dir string) {
+		t.Helper()
+		if got, err := resolveDir(env, cache, real); err != nil || got != filepath.Join(dir, "keepalive") {
+			t.Fatalf("%q, %v; want it in %s", got, err, dir)
+		}
+	}
+	want("/home/u/.cache") // no directory for this user
+	mine := filepath.Join(userRuntimeDir, strconv.Itoa(os.Getuid()))
+	if err := os.Mkdir(mine, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if len(mine) < maxSocketPath-len("/keepalive/"+SocketName) {
+		want(mine)
+	}
+	if err := os.Chmod(mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want("/home/u/.cache") // others can look into it
 }

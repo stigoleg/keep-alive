@@ -646,6 +646,8 @@ func TestRemoteErrorIsTyped(t *testing.T) {
 }
 
 func TestRuntimeDirResolution(t *testing.T) {
+	defer func(old string) { userRuntimeDir = old }(userRuntimeDir)
+	userRuntimeDir = ""
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	cache := func() (string, error) { return "/home/u/.cache", nil }
 	resolveDirReal := resolveDir

@@ -25,11 +25,12 @@ import (
 // answers requests, Close gives everything back.
 type Server struct {
 	info     ServerInfo
+	dir      string
 	sockPath string
-	lock     *os.File
-	ln       net.Listener
 
 	mu        sync.Mutex
+	lock      *os.File
+	ln        net.Listener // replaced by repair
 	conns     map[net.Conn]struct{}
 	closing   bool          // shutdown started; no new connections are tracked
 	serving   bool          // Serve was called
@@ -70,23 +71,14 @@ func Listen(info ServerInfo) (*Server, error) {
 		return nil, fmt.Errorf("ipc: lock %s: %w", lockPath, err)
 	}
 	sock := filepath.Join(dir, SocketName)
-	// Holding the lock means any socket file is stale.
-	if err := os.Remove(sock); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		releaseLock(lock)
-		return nil, fmt.Errorf("ipc: remove stale socket: %w", err)
-	}
-	ln, err := net.Listen("unix", sock)
+	ln, err := listenSocket(sock)
 	if err != nil {
 		releaseLock(lock)
-		return nil, fmt.Errorf("ipc: %w", err)
-	}
-	if err := restrictSocket(sock); err != nil {
-		ln.Close()
-		releaseLock(lock)
-		return nil, fmt.Errorf("ipc: %w", err)
+		return nil, err
 	}
 	return &Server{
 		info:      info,
+		dir:       dir,
 		sockPath:  sock,
 		lock:      lock,
 		ln:        ln,
@@ -94,6 +86,27 @@ func Listen(info ServerInfo) (*Server, error) {
 		done:      make(chan struct{}),
 		serveDone: make(chan struct{}),
 	}, nil
+}
+
+// listenSocket creates the socket. The caller holds the lock, so a file in
+// its place is stale.
+func listenSocket(sock string) (net.Listener, error) {
+	if err := os.Remove(sock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("ipc: remove stale socket: %w", err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return nil, fmt.Errorf("ipc: %w", err)
+	}
+	// Closing would remove whatever has the path by then, also the socket
+	// of another instance; Close does it instead.
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := restrictSocket(sock); err != nil {
+		ln.Close()
+		_ = os.Remove(sock)
+		return nil, fmt.Errorf("ipc: %w", err)
+	}
+	return ln, nil
 }
 
 func writePID(f *os.File, pid int) error {
@@ -131,18 +144,38 @@ func (s *Server) Serve(ctx context.Context, c Controller) error {
 	s.mu.Unlock()
 	defer close(s.serveDone)
 	defer context.AfterFunc(ctx, s.shutdown)()
+	repairing := make(chan struct{})
+	go func() {
+		defer close(repairing)
+		s.watchFiles()
+	}()
 
+	backoff := time.Duration(0)
 	for {
-		conn, err := s.ln.Accept()
+		ln := s.listener()
+		conn, err := ln.Accept()
 		if err != nil {
-			stopping := s.isClosing()
-			s.shutdown()
-			s.handlers.Wait()
-			if stopping {
+			if s.isClosing() {
+				s.handlers.Wait()
+				<-repairing
 				return nil
 			}
-			return fmt.Errorf("ipc: accept: %w", err)
+			if s.listener() != ln {
+				continue // repair replaced it
+			}
+			// Out of file descriptors, or a client that gave up: without
+			// the socket nobody could stop this instance, so keep going.
+			if backoff == 0 {
+				slog.Warn("ipc: accept failed; trying again", "err", err)
+			}
+			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+			select {
+			case <-s.done:
+			case <-time.After(backoff):
+			}
+			continue
 		}
+		backoff = 0
 		if !s.track(conn) {
 			conn.Close()
 			continue
@@ -153,6 +186,87 @@ func (s *Server) Serve(ctx context.Context, c Controller) error {
 			s.handle(conn, c)
 		}()
 	}
+}
+
+// repairInterval is how often the server looks whether its files are still
+// there; a variable so tests can shorten it.
+var repairInterval = 30 * time.Second
+
+// watchFiles puts the socket and the lock file back when something deleted
+// them (a cache cleaner, say): without them no other keepalive could find
+// this one, and a second one would start next to it.
+func (s *Server) watchFiles() {
+	t := time.NewTicker(repairInterval)
+	defer t.Stop()
+	failing := false
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-t.C:
+		}
+		err := s.repair()
+		if err != nil && !failing {
+			slog.Warn("ipc: cannot restore the control socket; trying again", "err", err)
+		}
+		failing = err != nil
+	}
+}
+
+// repair recreates a missing lock file and socket. When another instance has
+// taken the lock file's place in the meantime, it owns both and nothing is
+// changed.
+func (s *Server) repair() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return nil
+	}
+	lockPath := filepath.Join(s.dir, LockName)
+	if !sameFile(lockPath, s.lock) {
+		if err := ensureDir(s.dir); err != nil {
+			return err
+		}
+		lock, err := acquireLock(lockPath)
+		if err != nil {
+			return fmt.Errorf("ipc: lock %s: %w", lockPath, err)
+		}
+		if err := writePID(lock, s.info.PID); err != nil {
+			releaseLock(lock)
+			return fmt.Errorf("ipc: lock %s: %w", lockPath, err)
+		}
+		_ = releaseLock(s.lock)
+		s.lock = lock
+		slog.Info("ipc: the lock file was deleted; created it again")
+	}
+	if _, err := os.Lstat(s.sockPath); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	ln, err := listenSocket(s.sockPath)
+	if err != nil {
+		return err
+	}
+	old := s.ln
+	s.ln = ln
+	old.Close() // wakes Serve, which goes on with the new one
+	slog.Info("ipc: the control socket was deleted; created it again")
+	return nil
+}
+
+// sameFile reports whether path still is the open file f.
+func sameFile(path string, f *os.File) bool {
+	onDisk, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	open, err := f.Stat()
+	return err != nil || os.SameFile(onDisk, open)
+}
+
+func (s *Server) listener() net.Listener {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ln
 }
 
 // Close stops serving, closes every connection (ending subscriptions),
@@ -174,8 +288,11 @@ func (s *Server) Close() error {
 	}
 	s.released = true
 	var errs []error
-	if err := os.Remove(s.sockPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		errs = append(errs, err)
+	// The socket is another instance's when that one has the lock file.
+	if sameFile(filepath.Join(s.dir, LockName), s.lock) {
+		if err := os.Remove(s.sockPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	if err := releaseLock(s.lock); err != nil {
 		errs = append(errs, err)
@@ -284,8 +401,8 @@ func (s *Server) handle(conn net.Conn, c Controller) {
 		resp.PID, resp.Version, resp.Origin, resp.Snapshot = s.info.PID, s.info.Version, s.info.Origin, &snap
 		s.reply(conn, resp)
 	case cmdStop:
+		s.reply(conn, success()) // first: stopping closes this connection
 		c.Stop(session.ReasonIPC)
-		s.reply(conn, success())
 	case cmdSetActive:
 		c.SetActive(*req.Active)
 		s.reply(conn, success())

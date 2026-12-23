@@ -8,9 +8,10 @@
 // both in one directory:
 //
 //   - $KEEPALIVE_RUNTIME_DIR when set;
-//   - unix: $XDG_RUNTIME_DIR/keepalive, else <user cache dir>/keepalive, else
-//     /tmp/keepalive-<uid> when that path would exceed the socket path limit
-//     (104 bytes on macOS, 108 on Linux);
+//   - unix: $XDG_RUNTIME_DIR/keepalive (Linux: /run/user/<uid>/keepalive when
+//     the variable is not set but the directory exists), else <user cache
+//     dir>/keepalive, else /tmp/keepalive-<uid> when that path would exceed
+//     the socket path limit (104 bytes on macOS, 108 on Linux);
 //   - windows: %LOCALAPPDATA%\keepalive.
 //
 // The directory is created with mode 0700 and must be a real directory owned
@@ -20,6 +21,8 @@
 // the path are resolved first, the same way by the server and every client
 // ($KEEPALIVE_RUNTIME_DIR=/tmp on macOS is /private/tmp/keepalive-<uid>);
 // only a directory keepalive names itself may not be a symlink.
+//
+// The running instance puts both files back when they are deleted.
 //
 // # Protocol
 //
