@@ -21,6 +21,7 @@ type fakeLister struct {
 	alive   map[int]bool
 	names   map[string]int // name -> number of matching processes
 	failing bool           // every lookup returns an error
+	lookups int            // FindByName calls
 }
 
 func newFakeLister() *fakeLister {
@@ -39,6 +40,7 @@ func (f *fakeLister) Alive(pid int) (bool, error) {
 func (f *fakeLister) FindByName(name string) ([]Process, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lookups++
 	if f.failing {
 		return nil, errors.New("lookup failed")
 	}
@@ -59,6 +61,9 @@ func (f *fakeLister) setName(name string, n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.names[name] = n
+	for i := range max(n, 8) { // the processes FindByName returns
+		f.alive[1000+i] = i < n
+	}
 }
 
 func (f *fakeLister) setFailing(on bool) {
@@ -341,4 +346,40 @@ func TestWatchRealProcess(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no Exit after the child was killed")
 	}
+}
+
+// TestWatchNameChecksOnlyTheMatches: going through every process on each
+// poll is what a name watch must not do.
+func TestWatchNameChecksOnlyTheMatches(t *testing.T) {
+	h := newHarness(t)
+	h.lister.setName("zoom", 2)
+	h.start(context.Background(), nil, "zoom")
+	lookups := func() int {
+		h.lister.mu.Lock()
+		defer h.lister.mu.Unlock()
+		return h.lister.lookups
+	}
+	for range rescanEvery - 1 {
+		h.poll()
+	}
+	if n := lookups(); n != 1 {
+		t.Fatalf("%d lookups in %d polls, want only the first", n, rescanEvery-1)
+	}
+	h.poll()
+	if n := lookups(); n != 2 {
+		t.Fatalf("%d lookups after %d polls, want 2", n, rescanEvery)
+	}
+	h.expectNoExit()
+
+	// The matches are gone but another process has the name: found at once.
+	h.lister.set(1000, false)
+	h.lister.set(1001, false)
+	h.poll()
+	h.expectNoExit()
+	if n := lookups(); n != 3 {
+		t.Fatalf("%d lookups after the matches ended, want 3", n)
+	}
+	h.lister.setName("zoom", 0)
+	h.poll()
+	h.expectExit(`no process named "zoom" is running anymore`)
 }
