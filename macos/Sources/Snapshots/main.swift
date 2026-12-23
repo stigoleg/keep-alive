@@ -59,18 +59,19 @@ func state(own: Bool = true, origin: String = "app", _ change: (inout Snapshot) 
 }
 
 @MainActor
-func shoot(_ name: String, width: CGFloat? = nil, height: CGFloat? = nil, _ view: some View) {
-    let host = NSHostingView(rootView: view.frame(width: width, height: height).background(Color(nsColor: .windowBackgroundColor)))
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: false)
-    window.contentView = host
+func shoot(_ name: String, size: NSSize? = nil, _ view: some View) {
+    // The panel needs its own corners, a window has none here.
+    let host = NSHostingView(rootView: view.environment(\.controlActiveState, .key).frame(width: size?.width, height: size?.height))
+    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size ?? host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: false)
+    (window.isOpaque, window.backgroundColor, window.contentView) = (false, .clear, host)
     // Far outside every screen: drawn, but never seen.
     window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
     window.orderFrontRegardless()
-    if height != nil { RunLoop.main.run(until: .now + 1) } // the settings pages ask the core
+    if size != nil { RunLoop.main.run(until: .now + 1) } // the pages ask the core
     for dark in [false, true] {
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         RunLoop.main.run(until: .now + 0.1)
-        window.setContentSize(host.fittingSize)
+        window.setContentSize(size ?? host.fittingSize)
         host.layoutSubtreeIfNeeded()
         guard let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
         host.cacheDisplay(in: host.bounds, to: image)
@@ -84,7 +85,7 @@ func shoot(_ name: String, width: CGFloat? = nil, height: CGFloat? = nil, _ view
 func shootAll() {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let preferences = Preferences(store: UserDefaults(suiteName: "keepalive-snapshots")!)
-    let config = CoreConfig(profiles: ["work", "presentation"], settings: [:])
+    let config = CoreConfig(profiles: ["presentation", "work"], settings: [:])
     let bursts = stride(from: -14.0, to: -0.5, by: 0.61).filter { !(-9 ... -6).contains($0) }.map { now.addingTimeInterval($0 * 60) }
     var options = SessionOptions()
     options.active = true
@@ -120,13 +121,18 @@ func shootAll() {
     panel("replace", model(state(own: false, origin: "service"), replace: true))
     panel("problem", model(problem: CoreError("invalid argument \"1s\" for \"-d, --duration\" flag: duration must be at least 1m (got 1s)")))
 
-    let shown = model()
+    let idle = model()
+    let awake = model(state { $0.endsAt = at(72.07) })
     let runner = CommandRunner(core: core)
     preferences.command = "for i in 1 2 3; do echo \"file $i copied\"; done"
     try? runner.start(preferences.command, in: "/", options: SessionOptions())
-    for page in SettingsPage.allCases {
-        shoot("settings-\(page.rawValue)", width: 720, height: page == .defaults || page == .profiles ? 820 : 520,
-              SettingsView(model: shown, preferences: preferences, runner: runner, navigation: SettingsNavigation(page), system: SystemServices()))
+    let pages: [(String, WindowPage, KeepAliveModel)] = [
+        ("defaults", .defaults, idle), ("defaults-awake", .defaults, awake), ("profile", .profile("work"), awake), ("command", .command, awake),
+        ("service", .service, idle), ("general", .general, idle), ("health", .health, idle),
+    ]
+    for (name, page, model) in pages {
+        shoot("window-\(name)", size: NSSize(width: 860, height: 660),
+              MainWindow(model: model, preferences: preferences, runner: runner, navigation: WindowNavigation(page), system: SystemServices()))
     }
     UserDefaults.standard.removePersistentDomain(forName: "keepalive-snapshots")
 }

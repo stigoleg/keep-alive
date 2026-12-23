@@ -14,5 +14,6 @@ let package = Package(
         // Draws every screen to PNG files, for looking at them.
         .executableTarget(name: "Snapshots", dependencies: ["KeepAliveUI"]),
         .testTarget(name: "KeepAliveCoreTests", dependencies: ["KeepAliveCore"]),
+        .testTarget(name: "KeepAliveUITests", dependencies: ["KeepAliveUI"]),
     ]
 )

@@ -31,7 +31,7 @@ public final class KeepAliveModel {
     @ObservationIgnored private var restarts = 0
     /// How the app's own session was started, to start it again with other
     /// switches.
-    @ObservationIgnored private var current: SessionRequest?
+    private var current: SessionRequest?
 
     public init(core: CoreBinary) { self.core = core }
 
@@ -111,6 +111,12 @@ public final class KeepAliveModel {
         if let event, event.type == "stopped" || event.type == "stopping" {
             lastEnding = Wording.ending(event)
         }
+    }
+
+    /// The profile that the app's own session runs with, or nil.
+    public var runningProfile: String? {
+        guard state.isRunning, state.own, case .profile(let name)? = current?.length else { return nil }
+        return name
     }
 
     // MARK: Actions

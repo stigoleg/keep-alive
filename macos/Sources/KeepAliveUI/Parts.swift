@@ -2,15 +2,6 @@ import KeepAliveCore
 import SwiftUI
 
 extension Wording.Mood {
-    var color: Color {
-        switch self {
-        case .idle: .secondary
-        case .awake: .green
-        case .paused: .orange
-        case .problem: .red
-        }
-    }
-
     /// The menu bar icon.
     public var symbol: String {
         switch self {
@@ -23,35 +14,12 @@ extension Wording.Mood {
     }
 }
 
-/// A note with something to do about it.
-struct Callout<Buttons: View>: View {
-    var symbol = "exclamationmark.triangle.fill"
-    var color = Color.orange
-    var title: String
-    var detail = ""
-    @ViewBuilder var buttons: Buttons
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(color)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).fontWeight(.medium)
-                if !detail.isEmpty { Text(detail).foregroundStyle(.secondary) }
-                HStack { buttons }.controlSize(.small).padding(.top, 2)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .font(.callout)
-        .padding(10)
-        .background(color.opacity(0.12), in: .rect(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-    }
-}
-
-extension Callout where Buttons == EmptyView {
-    init(symbol: String = "exclamationmark.triangle.fill", color: Color = .orange, title: String, detail: String = "") {
-        self.init(symbol: symbol, color: color, title: title, detail: detail) { EmptyView() }
+extension Theme {
+    /// The app's color says one thing: warm while the Mac is kept awake, cool
+    /// while it may sleep, also in a pause.
+    static func hex(for state: CoreState) -> String {
+        guard let s = state.snapshot, s.running, s.paused.isEmpty else { return asleep }
+        return s.powerHold.isEmpty ? problem : awake
     }
 }
 
@@ -60,6 +28,7 @@ extension Callout where Buttons == EmptyView {
 struct ActivityGraph: View {
     var bursts: [Date]
     var now: Date
+    @Environment(\.theme) private var theme
 
     static let bars = 30
     static let step: TimeInterval = 30
@@ -78,14 +47,14 @@ struct ActivityGraph: View {
     var body: some View {
         let counts = Self.counts(bursts, now: now)
         let top = max(2, counts.max() ?? 0)
-        HStack(alignment: .bottom, spacing: 2) {
+        HStack(alignment: .bottom, spacing: 3) {
             ForEach(counts.indices, id: \.self) { i in
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(counts[i] == 0 ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Color.green))
-                    .frame(height: counts[i] == 0 ? 3 : 3 + 17 * CGFloat(counts[i]) / CGFloat(top))
+                Capsule()
+                    .fill(counts[i] == 0 ? theme.frameMark.color.opacity(0.25) : theme.frameMark.color)
+                    .frame(height: counts[i] == 0 ? 5 : 5 + 17 * CGFloat(counts[i]) / CGFloat(top))
             }
         }
-        .frame(height: 20, alignment: .bottom)
+        .frame(height: 22, alignment: .bottom)
         .accessibilityElement()
         .accessibilityLabel("Pointer moves in the last 15 minutes: \(counts.reduce(0, +))")
         .help("Simulated pointer moves in the last 15 minutes")
@@ -98,6 +67,15 @@ struct ClockPicker: View {
     @Binding var clock: String
 
     var body: some View {
+        // A form would pull a label of the picker itself to its edge.
+        HStack(spacing: 6) {
+            Text(label).accessibilityHidden(true)
+            picker.labelsHidden()
+        }
+        .fixedSize()
+    }
+
+    private var picker: some View {
         DatePicker(label, selection: Binding {
             let parts = clock.split(separator: ":").compactMap { Int($0) }
             return Calendar.current.date(bySettingHour: parts.first ?? 17, minute: parts.last ?? 0, second: 0, of: .now) ?? .now
@@ -106,7 +84,6 @@ struct ClockPicker: View {
             clock = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
         }, displayedComponents: .hourAndMinute)
         .datePickerStyle(.field)
-        .fixedSize()
     }
 }
 
@@ -115,14 +92,14 @@ struct HoursPicker: View {
     @Binding var hours: SimpleHours
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 5) {
                 ForEach(0..<7, id: \.self) { day in
                     let on = hours.days.contains(day)
                     Button(String(SimpleHours.dayNames[day].prefix(2))) {
                         if on, hours.days.count > 1 { hours.days.remove(day) } else { hours.days.insert(day) }
                     }
-                    .buttonStyle(DayStyle(on: on))
+                    .buttonStyle(DayStyle(isOn: on))
                     .accessibilityLabel(Calendar.current.standaloneWeekdaySymbols[(day + 1) % 7])
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
@@ -135,37 +112,23 @@ struct HoursPicker: View {
     }
 
     private struct DayStyle: ButtonStyle {
-        var on: Bool
+        var isOn: Bool
+        @Environment(\.theme) private var theme
 
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
-                .font(.caption.weight(.medium))
-                .frame(width: 26, height: 22)
-                .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-                .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 6))
+                .font(.friendly(.caption))
+                .frame(width: 27, height: 27)
+                .foregroundStyle(isOn ? theme.onMark.color : .secondary)
+                .background(isOn ? theme.mark.color : theme.track.color.opacity(0.5), in: .circle)
+                .contentShape(.circle)
                 .opacity(configuration.isPressed ? 0.7 : 1)
         }
     }
 }
 
-/// A button that fills its place in a grid.
-struct TileStyle: ButtonStyle {
-    var prominent = false
-    var selected = false
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.medium))
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, minHeight: 28)
-            .foregroundStyle(prominent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .background(background, in: .rect(cornerRadius: 7))
-            .contentShape(.rect)
-            .opacity(!enabled ? 0.4 : configuration.isPressed ? 0.7 : 1)
-    }
-
-    private var background: AnyShapeStyle {
-        prominent ? AnyShapeStyle(Color.accentColor) : selected ? AnyShapeStyle(Color.accentColor.opacity(0.25)) : AnyShapeStyle(.quaternary.opacity(0.7))
-    }
+extension String {
+    /// Messages of the core start in lower case.
+    var sentence: String { prefix(1).uppercased() + dropFirst() }
+    var abbreviated: String { (self as NSString).abbreviatingWithTildeInPath }
 }
