@@ -28,7 +28,7 @@ const Template = `# keepalive configuration file.
 # active = false
 
 # Idle time required before activity is simulated (at least 10s).
-# active_idle = "2m"
+# active_idle = "3m"
 
 # Mean gap between simulated activity bursts (at least 5s).
 # active_interval = "30s"

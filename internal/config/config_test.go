@@ -297,7 +297,7 @@ func TestPathFor(t *testing.T) {
 
 func TestInitWritesTemplateAndRefusesOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sub", "config.toml")
-	if err := Init(path, false); err != nil {
+	if _, err := Init(path, false); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -307,11 +307,11 @@ func TestInitWritesTemplateAndRefusesOverwrite(t *testing.T) {
 	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("file mode = %o, want 600", perm)
 	}
-	if err := Init(path, false); err == nil {
+	if _, err := Init(path, false); err == nil {
 		t.Fatal("Init overwrote an existing file without force")
 	}
-	if err := Init(path, true); err != nil {
-		t.Fatalf("Init with force: %v", err)
+	if backup, err := Init(path, true); err != nil || backup != "" {
+		t.Fatalf("Init with force over the untouched template: backup %q, %v", backup, err)
 	}
 
 	// The template as written parses to defaults ...
@@ -389,5 +389,27 @@ func TestShowDescribesTheNotifyDefault(t *testing.T) {
 	}
 	if out := r.TOML(); !strings.Contains(out, "notify = false") {
 		t.Fatalf("an explicit notify is not shown:\n%s", out)
+	}
+}
+
+func TestInitWithForceKeepsTheOldFile(t *testing.T) {
+	const mine = "battery = 20\n"
+	path := writeFile(t, mine)
+	backup, err := Init(path, true)
+	if err != nil || backup != path+".bak" {
+		t.Fatalf("backup %q, %v", backup, err)
+	}
+	if old, err := os.ReadFile(backup); err != nil || string(old) != mine {
+		t.Fatalf("backup holds %q, %v", old, err)
+	}
+	if now, err := os.ReadFile(path); err != nil || string(now) != Template {
+		t.Fatalf("template not written: %v", err)
+	}
+	// A second run finds the template and leaves the backup alone.
+	if again, err := Init(path, true); err != nil || again != "" {
+		t.Fatalf("second Init: backup %q, %v", again, err)
+	}
+	if old, err := os.ReadFile(backup); err != nil || string(old) != mine {
+		t.Fatalf("backup after the second Init holds %q, %v", old, err)
 	}
 }

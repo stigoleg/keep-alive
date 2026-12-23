@@ -233,8 +233,10 @@ the terminal (stdin, stdout and stderr); keepalive only writes a start line,
 warnings and an unusual stop to stderr (NDJSON with --json). Ctrl+C and other
 signals go to the command, and keepalive exits with the command's exit code.
 
-Session flags work as for keepalive itself and go before "--". keepalive run
-also works next to a keepalive that is already running.`,
+Session flags work as for keepalive itself and go before "--". A duration,
+work hours or a battery limit apply only when given as flags, not from the
+config file. keepalive run also works next to a keepalive that is already
+running, and the command runs even when the machine cannot be kept awake.`,
 		Example: `  keepalive run -- make release
   keepalive run -a -- ./long-test.sh --verbose
   keepalive run -b 20 -- rsync -a ~/photos nas:/backup`,
@@ -295,7 +297,8 @@ Keys are the long flag names in snake_case (active_idle for --active-idle).`,
 		Use:   "init",
 		Short: "Write a commented config file template",
 		Long: `Write a config file with every setting commented out and explained, ready to
-edit. It refuses to overwrite an existing file unless --force is given.`,
+edit. It refuses to replace an existing file unless --force is given; the old
+one is then kept next to it, with ".bak" added to its name.`,
 		Example: "  keepalive config init\n  keepalive config init --force",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -303,17 +306,21 @@ edit. It refuses to overwrite an existing file unless --force is given.`,
 			if err != nil {
 				return runtimeErr(err, "")
 			}
-			if err := config.Init(p, force); err != nil {
+			backup, err := config.Init(p, force)
+			if err != nil {
 				if errors.Is(err, config.ErrExists) {
-					return runtimeErr(err, "use --force to overwrite it")
+					return runtimeErr(err, "use --force to replace it (a backup is kept)")
 				}
 				return runtimeErr(err, "")
+			}
+			if backup != "" {
+				fmt.Fprintf(c.OutOrStdout(), "saved the old file as %s\n", backup)
 			}
 			fmt.Fprintf(c.OutOrStdout(), "wrote %s\n", p)
 			return nil
 		},
 	}
-	initCmd.Flags().BoolVar(&force, "force", false, "overwrite an existing file")
+	initCmd.Flags().BoolVar(&force, "force", false, "replace an existing file, keeping a backup")
 
 	var sf sessionFlags
 	show := &cobra.Command{

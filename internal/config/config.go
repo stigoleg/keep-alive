@@ -411,10 +411,28 @@ func pathFor(goos string, getenv func(string) string, home func() (string, error
 var ErrExists = errors.New("config file already exists")
 
 // Init writes the commented template to path, creating parent directories.
-func Init(path string, force bool) error {
+// With force it replaces an existing file; one with other content is kept as
+// path.bak, which Init returns.
+func Init(path string, force bool) (backup string, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return "", err
 	}
+	if force {
+		switch old, err := os.ReadFile(path); {
+		case errors.Is(err, fs.ErrNotExist) || (err == nil && string(old) == Template):
+		case err != nil:
+			return "", err
+		default:
+			backup = path + ".bak"
+			if err := os.WriteFile(backup, old, 0o600); err != nil {
+				return "", fmt.Errorf("back up the old file: %w", err)
+			}
+		}
+	}
+	return backup, writeTemplate(path, force)
+}
+
+func writeTemplate(path string, force bool) error {
 	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if force {
 		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
