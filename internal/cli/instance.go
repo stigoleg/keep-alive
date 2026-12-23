@@ -60,12 +60,21 @@ func (a *App) claimInstance(ctx context.Context, p *Plan) (*ipc.Server, error) {
 	if !p.Replace {
 		return nil, &ExitError{
 			Code: ExitFailure,
-			Err:  fmt.Errorf("another keepalive is already running (%s)", other),
+			Err:  &runningError{other},
 			Hint: `use "keepalive status", "keepalive stop", or start with --replace`,
 		}
 	}
 	return a.replace(ctx, info, other)
 }
+
+// runningError is another keepalive holding the claim; other describes it.
+type runningError struct{ other string }
+
+func (e *runningError) Error() string {
+	return fmt.Sprintf("another keepalive is already running (%s)", e.other)
+}
+
+func (e *runningError) Is(target error) bool { return target == ipc.ErrAlreadyRunning }
 
 // unreachableErr is why a keepalive without a control socket does not run.
 func unreachableErr(err error) *ExitError {

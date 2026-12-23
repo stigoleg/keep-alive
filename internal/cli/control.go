@@ -268,34 +268,9 @@ The login service has no end; "keepalive pause" pauses it.`,
 			if err != nil {
 				return err
 			}
-			st, err := c.Status(ctx)
+			snap, err := moveEnd(ctx, c, d, until)
 			if err != nil {
-				return controlErr(err)
-			}
-			switch {
-			case !st.Snapshot.Running:
-				return errNoSession()
-			case st.Origin == ipc.OriginService:
-				return runtimeErr(errors.New("the login service has no end time"),
-					`pause it instead, e.g. "keepalive pause 1h"`)
-			case st.Snapshot.EndsAt == nil && d < 0:
-				return runtimeErr(errors.New("the running keepalive has no end time to shorten"),
-					`give it one, e.g. "keepalive extend 1h" or "keepalive extend --until 17:00"`)
-			}
-			if until.IsZero() {
-				err = c.Extend(ctx, d)
-			} else {
-				err = c.SetEnd(ctx, until)
-			}
-			if err != nil {
-				return controlErr(err)
-			}
-			if st, err = c.Status(ctx); err != nil {
-				return controlErr(err)
-			}
-			snap := st.Snapshot
-			if snap.EndsAt == nil { // versions before 2.1 ignore it
-				return controlErr(ipc.ErrUnsupported)
+				return err
 			}
 			if snap.Remaining != nil {
 				end, _ := time.Parse(time.RFC3339Nano, *snap.EndsAt)
@@ -313,6 +288,40 @@ The login service has no end; "keepalive pause" pauses it.`,
 		return pflag.NormalizedName(name)
 	})
 	return cmd
+}
+
+// moveEnd moves the end of the running session by d, or to until when that is
+// set, and returns the session as it is then.
+func moveEnd(ctx context.Context, c *ipc.Client, d time.Duration, until time.Time) (snap output.JSONSnapshot, err error) {
+	st, err := c.Status(ctx)
+	if err != nil {
+		return snap, controlErr(err)
+	}
+	switch {
+	case !st.Snapshot.Running:
+		return snap, errNoSession()
+	case st.Origin == ipc.OriginService:
+		return snap, runtimeErr(errors.New("the login service has no end time"),
+			`pause it instead, e.g. "keepalive pause 1h"`)
+	case st.Snapshot.EndsAt == nil && d < 0:
+		return snap, runtimeErr(errors.New("the running keepalive has no end time to shorten"),
+			`give it one, e.g. "keepalive extend 1h" or "keepalive extend --until 17:00"`)
+	}
+	if until.IsZero() {
+		err = c.Extend(ctx, d)
+	} else {
+		err = c.SetEnd(ctx, until)
+	}
+	if err != nil {
+		return snap, controlErr(err)
+	}
+	if st, err = c.Status(ctx); err != nil {
+		return snap, controlErr(err)
+	}
+	if st.Snapshot.EndsAt == nil { // versions before 2.1 ignore it
+		return snap, controlErr(ipc.ErrUnsupported)
+	}
+	return st.Snapshot, nil
 }
 
 // errNoSession is for a running UI that keeps nothing awake.

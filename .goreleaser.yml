@@ -78,6 +78,11 @@ universal_binaries:
         # with KEEPALIVE_NOTARIZE=1. See the script for its environment.
         - cmd: ./scripts/macos-sign.sh "{{ .Path }}"
           output: true
+        # The menu bar app, with a copy of that binary. Its zip is an extra
+        # file of the release; scripts/release.sh updates its cask.
+        - cmd: ./scripts/macos-app.sh "{{ .Path }}" "{{ .Version }}" dist
+          env: [KEEPALIVE_APP_ZIP=1]
+          output: true
 
 archives:
   - id: default
@@ -164,6 +169,8 @@ nfpms:
 
 checksum:
   name_template: checksums.txt
+  extra_files:
+    - glob: ./dist/KeepAlive_*.zip
 
 snapshot:
   # scripts/release.sh builds a preview of a tagged release with
@@ -210,6 +217,8 @@ release:
   name_template: "keepalive {{ .Version }}"
   prerelease: auto
   replace_existing_artifacts: true
+  extra_files:
+    - glob: ./dist/KeepAlive_*.zip
 
 # Every release updates the Homebrew tap and Scoop bucket. Snapshot builds
 # generate the manifests without publishing them.
@@ -230,7 +239,10 @@ homebrew_casks:
       - man/keepalive-config.1
       - man/keepalive-config-init.1
       - man/keepalive-config-path.1
+      - man/keepalive-config-remove-profile.1
+      - man/keepalive-config-set.1
       - man/keepalive-config-show.1
+      - man/keepalive-config-unset.1
       - man/keepalive-doctor.1
       - man/keepalive-extend.1
       - man/keepalive-pause.1

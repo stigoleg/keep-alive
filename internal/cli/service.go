@@ -442,12 +442,27 @@ func (a *App) stopServiceInstance(ctx context.Context) int {
 	return st.PID
 }
 
+// serviceJSON is what "keepalive service status --json" prints. Executable
+// and Args (the flags given to "service install") are empty and null where
+// they cannot be read back.
+type serviceJSON struct {
+	Manager    string   `json:"manager"`
+	Installed  bool     `json:"installed"`
+	Running    bool     `json:"running"`
+	Detail     string   `json:"detail"`
+	Path       string   `json:"path"`
+	Restarts   int      `json:"restarts"`
+	Executable string   `json:"executable"`
+	Args       []string `json:"args"`
+}
+
 func (a *App) serviceStatusCommand() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:     "status",
 		Short:   "Show whether the login service is installed and running",
 		Long:    `Show the login service as the service manager sees it, and what the keepalive it runs is doing.`,
-		Example: `  keepalive service status`,
+		Example: "  keepalive service status\n  keepalive service status --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := a.manager()
@@ -459,6 +474,12 @@ func (a *App) serviceStatusCommand() *cobra.Command {
 				return runtimeErr(err, service.Hint(err))
 			}
 			w := a.Stdout
+			if asJSON {
+				return writeJSON(w, serviceJSON{
+					Manager: m.Name(), Installed: st.Installed, Running: st.Running, Detail: st.Detail, Path: st.Path,
+					Restarts: st.Restarts, Executable: st.Executable, Args: st.Args,
+				})
+			}
 			fmt.Fprintf(w, "login service (%s): %s\n", m.Name(), st.Detail)
 			if st.Path != "" {
 				fmt.Fprintf(w, "  file: %s\n", st.Path)
@@ -482,4 +503,6 @@ func (a *App) serviceStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the service's state as one JSON document")
+	return cmd
 }

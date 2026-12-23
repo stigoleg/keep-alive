@@ -135,6 +135,7 @@ func (a *App) Command() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "keepalive %s\n", a.Version)
 		},
 	})
+	root.AddCommand(a.bridgeCommand())
 	root.AddCommand(control...)
 	root.AddCommand(setup...)
 	root.InitDefaultCompletionCmd()
@@ -276,6 +277,7 @@ A profile is a named set of settings, a [profiles.work] table in the file. Use
 it with --profile work (or KEEPALIVE_PROFILE=work); it changes only the
 settings it names.`,
 		Example: `  keepalive config init
+  keepalive config set battery=20 active=true
   keepalive config show
   keepalive config path`,
 		Args: cobra.NoArgs,
@@ -341,13 +343,20 @@ see how they combine with the environment, a profile and the file.`,
 			if err != nil {
 				return err
 			}
+			if sf.json {
+				return writeJSON(c.OutOrStdout(), res.JSON())
+			}
 			fmt.Fprint(c.OutOrStdout(), res.TOML())
 			return nil
 		},
 	}
 	a.addSessionFlags(show, &sf)
+	// show never starts a session: --plain means nothing here, and --json is
+	// about its own output.
+	_ = show.Flags().MarkHidden("plain")
+	show.Flags().Lookup("json").Usage = "print the configuration as one JSON document"
 
-	cmd.AddCommand(path, initCmd, show)
+	cmd.AddCommand(path, initCmd, show, a.configSetCommand(), a.configUnsetCommand(), a.configRemoveProfileCommand())
 	return cmd
 }
 

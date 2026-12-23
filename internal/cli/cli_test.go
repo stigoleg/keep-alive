@@ -700,7 +700,7 @@ func TestResolveVersion(t *testing.T) {
 func TestEveryCommandIsDocumented(t *testing.T) {
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
-		if c.Name() == "help" || (c.HasParent() && c.Parent().Name() == "completion") {
+		if c.Name() == "help" || c.Hidden || (c.HasParent() && c.Parent().Name() == "completion") {
 			return
 		}
 		if c.Short == "" || c.Long == "" || c.Example == "" {
@@ -798,7 +798,7 @@ func TestGroupCommandTyposAreUsageErrors(t *testing.T) {
 	}{
 		{[]string{"service", "instal"}, `did you mean "keepalive service install"?`},
 		{[]string{"service", "uninstal"}, `did you mean "keepalive service uninstall"?`},
-		{[]string{"config", "instal"}, "use one of: init, path, show"},
+		{[]string{"config", "instal"}, "use one of: init, path, remove-profile, set, show, unset"},
 		{[]string{"config", "sho"}, `did you mean "keepalive config show"?`},
 		{[]string{"completion", "zssh"}, `did you mean "keepalive completion zsh"?`},
 		{[]string{"service", "xyzzy", "more"}, ""},

@@ -61,6 +61,10 @@ type State struct {
 	// Restarts counts restarts after a failed exit since the service was
 	// loaded, where the manager reports it (launchd, systemd); 0 otherwise.
 	Restarts int
+	// Executable and Args are the program and the session flags the service
+	// was installed with, where they can be read back (launchd).
+	Executable string
+	Args       []string
 }
 
 // Manager installs, removes and inspects the service.

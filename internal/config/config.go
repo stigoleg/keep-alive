@@ -527,9 +527,14 @@ var ErrExists = errors.New("config file already exists")
 // With force it replaces an existing file; one with other content is kept as
 // path.bak, which Init returns.
 func Init(path string, force bool) (backup string, err error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
-	}
+	err = locked(realPath(path), func() error {
+		backup, err = initLocked(path, force)
+		return err
+	})
+	return backup, err
+}
+
+func initLocked(path string, force bool) (backup string, err error) {
 	if force {
 		switch old, err := os.ReadFile(path); {
 		case errors.Is(err, fs.ErrNotExist) || (err == nil && string(old) == Template):

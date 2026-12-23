@@ -8,7 +8,8 @@
 # 2. Builds a preview of the release (signed, not notarized, nothing
 #    published) and prints exactly what the release will publish.
 # 3. Asks for "y" on stdin, then runs `goreleaser release --clean` with
-#    notarization on.
+#    notarization on, and updates the cask of the menu bar app, which
+#    GoReleaser cannot make.
 #
 # Environment: GITHUB_TOKEN (defaults to gh auth token), GH_PAT (optional
 # separate Homebrew/Scoop token, defaults to GITHUB_TOKEN),
@@ -29,6 +30,7 @@ die() {
 [ "$(uname -s)" = Darwin ] || die "releases are built on macOS (signing and notarization)"
 command -v goreleaser >/dev/null 2>&1 || die "goreleaser is not installed (brew install goreleaser)"
 command -v gh >/dev/null 2>&1 || die "GitHub CLI is not installed (brew install gh)"
+command -v swift >/dev/null 2>&1 || die "Swift is not installed (Xcode); the menu bar app needs it"
 
 [ -z "$(git status --porcelain)" ] || die "the working tree is not clean"
 tag=$(git describe --exact-match --tags --match 'v*' HEAD 2>/dev/null) ||
@@ -86,6 +88,9 @@ if ! KEEPALIVE_RELEASE_PREVIEW=1 KEEPALIVE_NOTARIZE=0 goreleaser release --snaps
 fi
 
 echo
+app_zip="dist/KeepAlive_${version}_darwin_universal.zip"
+[ -f "$app_zip" ] || die "the preview has no menu bar app ($app_zip)"
+
 echo "About to publish keepalive $version from $tag ($head):"
 echo
 echo "  GitHub release \"keepalive $version\" on $repo with these assets:"
@@ -98,9 +103,11 @@ for a in sorted(artifacts, key=lambda a: a["name"]):
         note = "  (macOS binary signed and notarized)" if "darwin" in a["name"] else ""
         print(f"    {a['name']}{note}")
 EOF
+echo "    $(basename "$app_zip")  (menu bar app, signed and notarized)"
 echo "  Release notes: the \"$heading\" section of CHANGELOG.md, then the commit list."
 echo
 echo "  Homebrew: Casks/keepalive.rb pushed to stigoleg/homebrew-tap"
+echo "            Casks/keepalive-app.rb pushed to stigoleg/homebrew-tap"
 echo "  Scoop:    keepalive.json pushed to stigoleg/scoop-bucket"
 echo
 printf 'Publish? Type y to continue: '
@@ -109,3 +116,14 @@ read -r answer || answer=
 
 KEEPALIVE_NOTARIZE=1 KEEPALIVE_NOTARY_PROFILE="$profile" KEEPALIVE_SIGN_IDENTITY="$identity" \
 	goreleaser release --clean --release-header "$notes"
+
+# The cask of the menu bar app, for the zip that was just published.
+sum=$(shasum -a 256 "$app_zip" | cut -d ' ' -f 1)
+sed -e '/^# /d' -e "s/^  version .*/  version \"$version\"/" -e "s/^  sha256 .*/  sha256 \"$sum\"/" \
+	packaging/macos/keepalive-app.rb >"$work/keepalive-app.rb"
+cask=repos/stigoleg/homebrew-tap/contents/Casks/keepalive-app.rb
+old=$(GH_TOKEN="$GH_PAT" gh api "$cask" --jq .sha 2>/dev/null) || old= # not there before the first release
+set -- -f "message=Brew cask update for keepalive-app version $tag" -f "content=$(base64 <"$work/keepalive-app.rb" | tr -d '\n')"
+[ -z "$old" ] || set -- "$@" -f "sha=$old"
+GH_TOKEN="$GH_PAT" gh api --method PUT "$cask" "$@" --jq '"release: updated the cask of the menu bar app: " + .commit.html_url' ||
+	die "the release is out, but Casks/keepalive-app.rb was not updated; run make release again"

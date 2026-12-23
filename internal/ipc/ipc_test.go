@@ -824,3 +824,69 @@ func TestOlderInstance(t *testing.T) {
 		}
 	}
 }
+
+// TestLastEventsArrive: an instance closes its server as soon as the session
+// has ended, and whoever follows it still learns how.
+func TestLastEventsArrive(t *testing.T) {
+	runtimeDir(t)
+	noLeaks(t)
+	for range 20 {
+		f := newFake()
+		srv, err := Listen(testInfo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- srv.Serve(context.Background(), f) }()
+		events, err := dial(t).Subscribe(ctxTimeout(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitSubscribers(t, f, 1)
+		for range 10 {
+			f.publish(event(session.EventWarning, "one of many"))
+		}
+		f.publish(event(session.EventStopped, "duration reached"))
+		f.end()
+		if err := srv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		last := Event{}
+		for ev := range events {
+			last = ev
+		}
+		if last.Type != "stopped" {
+			t.Fatalf("the last event is %q", last.Type)
+		}
+	}
+}
+
+// TestCloseDoesNotWaitForASlowFollower: one that never reads holds up the
+// server for no longer than drainTimeout.
+func TestCloseDoesNotWaitForASlowFollower(t *testing.T) {
+	dir := runtimeDir(t)
+	f := newFake()
+	srv, err := Listen(testInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(context.Background(), f)
+	conn, err := net.Dial("unix", filepath.Join(dir, SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintln(conn, `{"v":1,"cmd":"subscribe"}`)
+	waitSubscribers(t, f, 1)
+	for range 60 {
+		f.publish(event(session.EventWarning, strings.Repeat("x", 100_000)))
+	}
+	start := time.Now()
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > writeTimeout {
+		t.Fatalf("closing took %s", d)
+	}
+}

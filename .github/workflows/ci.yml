@@ -144,6 +144,18 @@ jobs:
             dist/checksums.txt
           retention-days: 14
 
+  menu-bar-app:
+    name: Menu bar app
+    # The GoReleaser snapshot job also builds the app bundle.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: swift test, against this keepalive
+        run: make test-app
+
   docker-e2e:
     name: Linux E2E (Docker)
     runs-on: ubuntu-latest
