@@ -92,6 +92,26 @@ struct CoreTests {
         }
     }
 
+    /// Another switch starts the session again; its limits stay.
+    @Test func changesKeepTheLimits() async throws {
+        try await with { box in
+            let m = try await box.model()
+            let sleep = try Process.run(URL(filePath: "/bin/sleep"), arguments: ["600"])
+            defer { sleep.terminate() }
+            await m.start(.process(pid: sleep.processIdentifier))
+            try await wait("the session") { m.state.isRunning }
+            await m.extend(minutes: 30)
+            try await wait("the end") { m.state.snapshot?.end != nil }
+            for keepDisplay in [false, true] {
+                await m.change { $0.keepDisplay = keepDisplay }
+                try await wait("the switch") { m.state.snapshot?.keepDisplay == keepDisplay }
+                #expect(m.problem == nil && m.state.snapshot?.end != nil)
+            }
+            sleep.terminate()
+            try await wait("the end of the process") { !m.state.isRunning }
+        }
+    }
+
     @Test func whyItEnded() async throws {
         try await with { box in
             let m = try await box.model()
@@ -163,6 +183,39 @@ struct CoreTests {
         }
     }
 
+    /// Off in a profile is not the same as not set there.
+    @Test func limitsAreOffInAProfile() async throws {
+        try await with("battery = 30\nschedule = \"daily 08:00-16:00\"\nduration = \"2h\"\n[profiles.trip]\n") { box in
+            for key in ["battery", "schedule", "duration"] {
+                #expect(try await box.core.config(profile: "trip").settings[key]?.value != nil)
+                try await box.core.saveConfig(key, "", profile: "trip")
+                var config = try await box.core.config(profile: "trip")
+                #expect(config.isSet(key) && config.int(key) == nil && config.string(key) == nil, "\(key)")
+                try await box.core.saveConfig(key, nil, profile: "trip")
+                config = try await box.core.config(profile: "trip")
+                #expect(!config.isSet(key) && (config.int(key) != nil || config.string(key) != nil), "\(key)")
+                try await box.core.saveConfig(key, "") // outside the profiles there is nothing to turn off
+                #expect(try await !box.core.config().isSet(key))
+            }
+        }
+    }
+
+    @Test func editsAtTheSameTime() async throws {
+        try await with { box in
+            let m = try await box.model()
+            // The last change of a setting stays, whatever else is saved.
+            let edits = (10...30).map { level in m.edit { try await $0.saveConfig("battery", String(level)) } }
+            async let a: Void = box.core.saveConfig("active", "true")
+            async let b: Void = box.core.saveConfig("active_keys", "true")
+            async let c: Void = box.core.addProfile("work")
+            for edit in edits { try await edit.value }
+            _ = try await (a, b, c)
+            let config = try await box.core.config()
+            #expect(config.int("battery") == 30 && config.bool("active") == true && config.bool("active_keys") == true)
+            #expect(config.profiles == ["work"])
+        }
+    }
+
     @Test func aCommand() async throws {
         try await with { box in
             let runner = CommandRunner(core: box.core)
@@ -190,6 +243,20 @@ struct CoreTests {
             try await wait("the sleep") { isRunning("sleep \(stubborn)") }
             runner.close(timeout: 0.5)
             try await wait("its end") { !runner.isRunning && !isRunning("sleep \(stubborn)") }
+        }
+    }
+
+    /// Shells that go on with their next command when one is killed: none of
+    /// them may get to start it.
+    @Test func stoppingAStubbornCommand() async throws {
+        try await with { box in
+            let runner = CommandRunner(core: box.core)
+            let nap = "sleep \(7_000_000 + Int.random(in: 0..<1_000_000))"
+            try runner.start("trap '' TERM; for i in $(seq 20); do (while :; do \(nap); done) & done; wait", in: "/", options: SessionOptions())
+            try await wait("the loops") { isRunning(nap) }
+            runner.stop()
+            runner.stop()
+            try await wait("their end") { !runner.isRunning && !isRunning(nap) }
         }
     }
 

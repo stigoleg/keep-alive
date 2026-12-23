@@ -82,6 +82,14 @@ private func state(_ change: (inout Snapshot) -> Void) -> CoreState {
     #expect(SessionRequest(.profile("my work"), o).arguments == ["--profile=my work"])
     o.batteryLimit = false
     #expect(SessionRequest(.untilStopped, o).arguments == ["--active=true", "--active-keys=false", "--keep-display=true"])
+    // An end that was set later replaces a time, and nothing else.
+    let limits: [(SessionLength, [String])] = [
+        (.untilStopped, []), (.duration(seconds: 60), []), (.typed("2h"), []), (.until(clock: "17:00"), []),
+        (.workHours("daily 08:00-16:00"), ["--schedule=daily 08:00-16:00"]), (.whileRunning(name: "Zoom"), ["--while=Zoom"]), (.process(pid: 7), ["--pid=7"]),
+    ]
+    for (length, limit) in limits {
+        #expect(SessionRequest(length, o, endsIn: 900).arguments == limit + ["--duration=900s"] + o.arguments)
+    }
 }
 
 @Test func errorsFromTheCommandLine() {

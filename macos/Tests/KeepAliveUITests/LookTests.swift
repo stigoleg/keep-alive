@@ -48,6 +48,7 @@ func textIsReadable(hex: String, dark: Bool) {
     #expect(place(.zero, pointer: CGPoint(x: 700, y: 970)) == CGPoint(x: 680, y: 944))
 }
 
+@MainActor
 @Test func graphCountsMovesPerStep() {
     let now = Date(timeIntervalSinceReferenceDate: 9000)
     let counts = ActivityGraph.counts([-1000, -31, -29, -1, 5].map { now.addingTimeInterval($0) }, now: now)

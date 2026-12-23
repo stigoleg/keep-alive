@@ -174,11 +174,9 @@ public final class KeepAliveModel {
         guard canChangeOptions else { return }
         edit(&options)
         guard state.isRunning, let current else { return }
-        var length = current.length
-        if let end = state.snapshot?.end { // keep the end, also when it was moved
-            length = .duration(seconds: max(60, Int(end.timeIntervalSinceNow.rounded(.up))))
-        }
-        await start(SessionRequest(length, options), replace: false)
+        // Keep the end, also when it was moved.
+        let left = state.snapshot?.end.map { max(60, Int($0.timeIntervalSinceNow.rounded(.up))) }
+        await start(SessionRequest(current.length, options, endsIn: left), replace: false)
     }
 
     public func dismissProblem() { problem = nil }
@@ -202,6 +200,20 @@ public final class KeepAliveModel {
     }
 
     // MARK: Config file
+
+    @ObservationIgnored private var lastEdit: Task<Void, Error>?
+
+    /// Changes the config file once the edits before this one are done, so
+    /// that the last change of a setting is the one that stays.
+    public func edit(_ change: @escaping @Sendable (CoreBinary) async throws -> Void) -> Task<Void, Error> {
+        let (core, before) = (core, lastEdit)
+        let edit = Task {
+            _ = await before?.result
+            try await change(core)
+        }
+        lastEdit = edit
+        return edit
+    }
 
     /// Reads the config file again; resetOptions takes the switches from it.
     public func reloadConfig(resetOptions: Bool = false) async {

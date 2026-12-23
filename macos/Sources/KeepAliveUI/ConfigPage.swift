@@ -130,15 +130,12 @@ struct ConfigPage: View {
         }
     }
 
-    /// nil and an empty text take the setting out of the file.
+    /// nil takes the setting out of the file.
     private func save(_ key: String, _ value: String?) {
+        let edit = model.edit { [profile] core in try await core.saveConfig(key, value, profile: profile) }
         Task {
             do {
-                if let value, !value.isEmpty {
-                    try await model.core.setConfig(key, value, profile: profile)
-                } else {
-                    try await model.core.unsetConfig(key, profile: profile)
-                }
+                try await edit.value
                 problem = nil
             } catch {
                 problem = CoreError(error)
@@ -149,9 +146,10 @@ struct ConfigPage: View {
     }
 
     private func remove() {
+        let edit = model.edit { [profile] core in try await core.removeProfile(profile) }
         Task {
             do {
-                try await model.core.removeProfile(profile)
+                try await edit.value
                 navigation.page = .defaults
             } catch {
                 problem = CoreError(error)

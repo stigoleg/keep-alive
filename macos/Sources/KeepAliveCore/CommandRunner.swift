@@ -60,8 +60,7 @@ public final class CommandRunner {
     public func stop() {
         guard let process else { return }
         if status == .stopping {
-            kill(-process.processIdentifier, SIGKILL)
-            descendants(of: process.processIdentifier).forEach { kill($0, SIGKILL) }
+            killCommand(of: process.processIdentifier)
         } else {
             status = .stopping
             process.terminate() // keepalive passes it on to the command
@@ -77,10 +76,30 @@ public final class CommandRunner {
         if process.isRunning { stop() }
     }
 
+    /// Ends everything the command started. keepalive ends with its command,
+    /// so it is only killed when there is none: without it, nothing would find
+    /// the command any more.
+    private func killCommand(of keepalive: pid_t) {
+        let command = descendants(of: keepalive)
+        guard !command.isEmpty else {
+            kill(keepalive, SIGKILL)
+            return
+        }
+        var groups = Set(command.map { getpgid($0) }.filter { $0 > 1 && $0 != getpgrp() })
+        command.forEach { kill($0, SIGKILL) }
+        // A shell can start its next command before the signal reaches it,
+        // and that one is missed: again, until the groups are empty.
+        for _ in 0..<100 where !groups.isEmpty {
+            groups = groups.filter { kill(-$0, SIGKILL) == 0 }
+            usleep(2_000)
+        }
+    }
+
+    /// Parents come before their children.
     private func descendants(of pid: pid_t) -> [pid_t] {
         var children = [pid_t](repeating: 0, count: 512)
         let n = Int(proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.size)))
-        return children.prefix(max(0, min(n, children.count))).filter { $0 > 0 }.flatMap { descendants(of: $0) + [$0] }
+        return children.prefix(max(0, min(n, children.count))).filter { $0 > 0 }.flatMap { [$0] + descendants(of: $0) }
     }
 }
 

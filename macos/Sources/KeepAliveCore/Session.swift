@@ -45,21 +45,25 @@ public struct SessionOptions: Codable, Equatable, Sendable {
 public struct SessionRequest: Equatable, Sendable {
     public var length: SessionLength
     public var options: SessionOptions
+    /// Seconds until an end that was set while the session ran. It replaces
+    /// the time in length; work hours, or an app to wait for, still apply.
+    public var endsIn: Int?
 
-    public init(_ length: SessionLength, _ options: SessionOptions) {
-        (self.length, self.options) = (length, options)
+    public init(_ length: SessionLength, _ options: SessionOptions, endsIn: Int? = nil) {
+        (self.length, self.options, self.endsIn) = (length, options, endsIn)
     }
 
     /// The session as command-line flags, which is how the core takes it.
     public var arguments: [String] {
-        switch length {
-        case .untilStopped: options.arguments
-        case .duration(let seconds): ["--duration=\(seconds)s"] + options.arguments
-        case .typed(let text): ["--duration=\(text)"] + options.arguments
-        case .until(let clock): ["--clock=\(clock)"] + options.arguments
-        case .workHours(let hours): ["--schedule=\(hours)"] + options.arguments
-        case .whileRunning(let name): ["--while=\(name)"] + options.arguments
-        case .process(let pid): ["--pid=\(pid)"] + options.arguments
+        let end = endsIn.map { ["--duration=\($0)s"] }
+        return switch length {
+        case .untilStopped: (end ?? []) + options.arguments
+        case .duration(let seconds): (end ?? ["--duration=\(seconds)s"]) + options.arguments
+        case .typed(let text): (end ?? ["--duration=\(text)"]) + options.arguments
+        case .until(let clock): (end ?? ["--clock=\(clock)"]) + options.arguments
+        case .workHours(let hours): ["--schedule=\(hours)"] + (end ?? []) + options.arguments
+        case .whileRunning(let name): ["--while=\(name)"] + (end ?? []) + options.arguments
+        case .process(let pid): ["--pid=\(pid)"] + (end ?? []) + options.arguments
         case .profile(let name): ["--profile=\(name)"]
         }
     }

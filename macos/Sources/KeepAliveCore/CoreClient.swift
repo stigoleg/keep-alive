@@ -73,6 +73,20 @@ public struct CoreBinary: Sendable {
         try await run(["config", "unset", "--profile=\(profile)", key])
     }
 
+    /// Limits that a profile can turn off.
+    private static let limits: Set = ["duration", "schedule", "battery"]
+
+    /// Saves a setting. nil takes it out of the file, and so does an empty
+    /// text; but for a limit in a profile that means none, which the profile
+    /// has to say, or the limit outside the profiles would apply.
+    public func saveConfig(_ key: String, _ value: String?, profile: String = "") async throws {
+        if let value, !value.isEmpty || (!profile.isEmpty && Self.limits.contains(key)) {
+            try await setConfig(key, value, profile: profile)
+        } else {
+            try await unsetConfig(key, profile: profile)
+        }
+    }
+
     public func addProfile(_ name: String) async throws {
         try await run(["config", "set", "--profile=\(name)"])
     }
