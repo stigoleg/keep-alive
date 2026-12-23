@@ -66,9 +66,9 @@ func open(path string) (*os.File, error) {
 		return nil, err
 	}
 	if info, err := os.Stat(path); err == nil && info.Size() > MaxSize {
-		if err := os.Rename(path, path+".1"); err != nil {
-			return nil, err
-		}
+		// Windows refuses while another keepalive has the log open; then it
+		// grows until the next start.
+		_ = os.Rename(path, path+".1")
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
