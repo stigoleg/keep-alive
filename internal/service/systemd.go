@@ -82,6 +82,33 @@ func (m *systemd) Install(spec Spec) error {
 	return nil
 }
 
+func (m *systemd) Start() error { return m.control("start") }
+
+func (m *systemd) Restart() error { return m.control("restart") }
+
+// control starts or restarts the unit, also after systemd gave up on it
+// because it failed too often.
+func (m *systemd) control(verb string) error {
+	switch {
+	case exists(m.unitPath()) && m.available():
+	case exists(m.unitPath()), exists(m.desktopPath()):
+		return &hintError{
+			msg:  "without systemd --user the service only starts at login",
+			hint: `log out and back in, or start keepalive in a terminal`,
+		}
+	default:
+		return ErrNotInstalled
+	}
+	if _, err := m.systemctl("daemon-reload"); err != nil {
+		return hinted(err, systemdHint)
+	}
+	_, _ = m.systemctl("reset-failed", UnitName) // fails when it never ran
+	if _, err := m.systemctl(verb, UnitName); err != nil {
+		return hinted(err, systemdHint)
+	}
+	return nil
+}
+
 func (m *systemd) Uninstall() error {
 	unitFile, desktopFile := exists(m.unitPath()), exists(m.desktopPath())
 	if !unitFile && !desktopFile {

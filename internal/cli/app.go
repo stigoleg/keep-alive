@@ -64,6 +64,8 @@ type App struct {
 	doctorFacts func(*cobra.Command) doctorFacts
 	probe       func(context.Context) activity.ProbeResult
 	probeWait   time.Duration
+	// serviceWait is how long "service start" waits for its keepalive.
+	serviceWait time.Duration
 
 	// runSession executes a resolved plan; tests replace it.
 	runSession func(ctx context.Context, p *Plan) error
@@ -114,6 +116,7 @@ func NewApp(version string) *App {
 		Processes:         session.SystemProcesses(),
 		ServiceManager:    service.New,
 		ResolveExecutable: service.ResolveExecutable,
+		serviceWait:       5 * time.Second,
 	}
 }
 
@@ -329,19 +332,33 @@ func (a *App) origin(cmd *cobra.Command) (string, error) {
 // origin is who runs it: originRun plans `keepalive run` (headless, never a
 // TUI), ipc.OriginService checks what `service install` stores, and ""
 // takes it from --origin and KEEPALIVE_ORIGIN.
+//
+// What a person typed is checked strictly. `keepalive run` and the running
+// service have nobody to fix the rest: there a problem with the machine or
+// the config file becomes a start warning.
 func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, error) {
+	installing := origin == ipc.OriginService
 	if origin == "" {
 		var err error
 		if origin, err = a.origin(cmd); err != nil {
 			return nil, err
 		}
 	}
+	var warnings []string
 	res, err := a.resolveConfig(cmd)
+	if err != nil && origin == originRun {
+		res, warnings, err = a.resolveForRun(cmd, err)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if origin == originRun {
+		flagsOnly(&res)
+	}
 	fs := cmd.Flags()
 	s := session.Config{
+		StartWarnings:    warnings,
+		RetryPower:       origin == ipc.OriginService,
 		Duration:         res.Duration,
 		BatteryThreshold: res.Battery,
 		Active:           res.Active,
@@ -382,7 +399,17 @@ func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, e
 		// The login service pauses at the threshold instead of stopping,
 		// so it may start below it.
 		s.BatteryPause = origin == ipc.OriginService
-		if err := a.checkBattery(s.BatteryThreshold, s.BatteryPause); err != nil {
+		err := a.checkBattery(s.BatteryThreshold, s.BatteryPause || origin == originRun)
+		switch {
+		case err == nil:
+		case origin == originRun:
+			s.BatteryThreshold = 0
+			s.StartWarnings = append(s.StartWarnings, fmt.Sprintf("--battery is ignored: %v", err))
+		case s.BatteryPause && !installing:
+			// It worked when the service was installed; the session keeps
+			// asking.
+			s.StartWarnings = append(s.StartWarnings, err.Error())
+		default:
 			return nil, err
 		}
 	}
@@ -410,6 +437,46 @@ func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, e
 		p.Logging.Path = filepath.Join(filepath.Dir(res.Path), p.Logging.Path)
 	}
 	return p, nil
+}
+
+// resolveForRun is the configuration of `keepalive run` when resolving it
+// failed with cause: the command matters more than a config file or an
+// environment variable, so it runs with the flags alone. Mistakes in the
+// flags stay errors.
+func (a *App) resolveForRun(cmd *cobra.Command, cause error) (config.Resolved, []string, error) {
+	var ce *config.Error
+	_, explicit, perr := a.configPath(cmd)
+	if explicit || (perr == nil && errors.As(cause, &ce) && strings.HasPrefix(ce.Source, "--")) {
+		return config.Resolved{}, nil, cause
+	}
+	noEnv := func(string) (string, bool) { return "", false }
+	res, err := config.Resolve(config.Options{Env: a.LookupEnv, Flags: cmd.Flags()})
+	ignored := "the config file is ignored"
+	if err != nil {
+		res, err = config.Resolve(config.Options{Env: noEnv, Flags: cmd.Flags()})
+		ignored = "the config file and KEEPALIVE_* variables are ignored"
+	}
+	if err != nil {
+		return res, nil, usageErr(err, "")
+	}
+	return res, []string{fmt.Sprintf("%s: %v", ignored, cause)}, nil
+}
+
+// flagsOnly drops the limits that come from the config file or the
+// environment: they describe how long to stay awake on its own, not while a
+// command runs.
+func flagsOnly(res *config.Resolved) {
+	def := config.Defaults()
+	for key, drop := range map[string]func(){
+		"duration": func() { res.Duration = def.Duration },
+		"battery":  func() { res.Battery = def.Battery },
+		"schedule": func() { res.Schedule = def.Schedule },
+	} {
+		if src := res.Sources[key]; src != config.SourceFlag && src != config.SourceDefault {
+			drop()
+			res.Sources[key] = config.SourceDefault
+		}
+	}
 }
 
 // ignoredDurationWarning says that the service ignores a duration from src

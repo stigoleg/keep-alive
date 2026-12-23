@@ -317,7 +317,7 @@ func TestDoctorServiceRestartingRepeatedly(t *testing.T) {
 		renderDoctor(&buf, buildDoctor(f), false, false)
 		out := buf.String()
 		want := fmt.Sprintf("restarting repeatedly (%d restarts); %s", tc.state.Restarts, tc.state.Detail)
-		if !strings.Contains(out, "warn "+tc.name) || !strings.Contains(out, want) || !strings.Contains(out, tc.fix) || !strings.Contains(out, `"keepalive service install"`) {
+		if !strings.Contains(out, "warn "+tc.name) || !strings.Contains(out, want) || !strings.Contains(out, tc.fix) || !strings.Contains(out, `"keepalive service restart"`) {
 			t.Errorf("%s: service row:\n%s", tc.name, out)
 		}
 	}

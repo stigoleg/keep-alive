@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 type fakeManager struct {
 	installed   *service.Spec
 	uninstalled int
+	started     []string // "start" and "restart" calls
+	onStart     func()
 	state       service.State
 	err         error
 }
@@ -31,6 +34,17 @@ func (m *fakeManager) Install(s service.Spec) error {
 	m.installed = &s
 	m.state = service.State{Installed: true, Running: true, Detail: "running (pid 99)", Path: "/home/u/Library/LaunchAgents/io.github.stigoleg.keepalive.plist"}
 	return nil
+}
+
+func (m *fakeManager) Start() error   { return m.start("start") }
+func (m *fakeManager) Restart() error { return m.start("restart") }
+
+func (m *fakeManager) start(verb string) error {
+	m.started = append(m.started, verb)
+	if m.err == nil && m.onStart != nil {
+		m.onStart()
+	}
+	return m.err
 }
 
 func (m *fakeManager) Uninstall() error {
@@ -185,8 +199,8 @@ func TestServiceUninstallStopsTheServiceInstance(t *testing.T) {
 	if code := ta.run("service", "uninstall"); code != ExitOK {
 		t.Fatalf("exit %d: %s", code, ta.stderr)
 	}
-	if m.uninstalled != 1 || len(f.calls) != 1 || f.calls[0] != "stop "+string(session.ReasonIPC) {
-		t.Fatalf("uninstalled %d, calls %v", m.uninstalled, f.calls)
+	if m.uninstalled != 1 || len(f.recorded()) != 1 || f.recorded()[0] != "stop "+string(session.ReasonIPC) {
+		t.Fatalf("uninstalled %d, calls %v", m.uninstalled, f.recorded())
 	}
 	if !strings.Contains(ta.stdout.String(), "removed the login service") {
 		t.Fatalf("output = %q", ta.stdout)
@@ -293,9 +307,7 @@ func TestServiceLogFileFallsBackToTheDefault(t *testing.T) {
 func TestServiceInstallNextToARunningKeepalive(t *testing.T) {
 	const warning = "keepalive: warning: another keepalive is running (pid "
 	stopped := func(f *fakeInstance) bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return slices.Contains(f.calls, "stop "+string(session.ReasonIPC))
+		return slices.Contains(f.recorded(), "stop "+string(session.ReasonIPC))
 	}
 	end := func(f *fakeInstance) { f.srv.Close(); <-f.stopped }
 
@@ -308,7 +320,7 @@ func TestServiceInstallNextToARunningKeepalive(t *testing.T) {
 	errOut := ta.stderr.String()
 	if m.installed == nil || stopped(f) || !strings.Contains(errOut, warning) ||
 		!strings.Contains(errOut, "the service will not start while it runs") ||
-		!strings.Contains(errOut, `"keepalive stop", then "keepalive service install" again`) {
+		!strings.Contains(errOut, `"keepalive stop", then "keepalive service start"`) {
 		t.Fatalf("installed %v, stopped %v, stderr %q", m.installed != nil, stopped(f), errOut)
 	}
 	end(f)
@@ -400,5 +412,124 @@ func TestServiceRunPausesAtTheBatteryThreshold(t *testing.T) {
 	ta = newTestApp(t)
 	if code := ta.run("--plain", "-b", "20"); code != ExitOK || ta.plan.Session.BatteryPause {
 		t.Fatalf("terminal: exit %d, pause %v", code, ta.plan.Session.BatteryPause)
+	}
+}
+
+func TestServiceStartAndRestart(t *testing.T) {
+	installed := service.State{Installed: true, Detail: "loaded, not running"}
+	stopped := func(f *fakeInstance) bool {
+		return slices.Contains(f.recorded(), "stop "+string(session.ReasonIPC))
+	}
+
+	for _, verb := range []string{"start", "restart"} {
+		ta, m := newServiceApp(t)
+		if code := ta.run("service", verb); code != ExitFailure || len(m.started) != 0 ||
+			!strings.Contains(ta.stderr.String(), `hint: install it with "keepalive service install"`) {
+			t.Fatalf("%s without a service: exit %d, %q", verb, code, ta.stderr)
+		}
+
+		// It comes up.
+		ta, m = newServiceApp(t)
+		m.state = installed
+		var f *fakeInstance
+		m.onStart = func() { f = startInstance(t, timedSnap()) }
+		if code := ta.run("service", verb); code != ExitOK || !slices.Equal(m.started, []string{verb}) {
+			t.Fatalf("%s: exit %d, calls %q, %q", verb, code, m.started, ta.stderr)
+		}
+		if out := ta.stdout.String(); !strings.HasPrefix(out, verb+"ed the login service (launchd, pid ") || ta.stderr.Len() != 0 {
+			t.Fatalf("%s: stdout %q, stderr %q", verb, out, ta.stderr)
+		}
+
+		// It runs already.
+		ta, m = newServiceApp(t)
+		m.state = installed
+		code := ta.run("service", verb)
+		if restart := verb == "restart"; code != ExitOK || stopped(f) != restart || (len(m.started) == 1) != restart {
+			t.Fatalf("%s while running: exit %d, stopped %v, calls %q", verb, code, stopped(f), m.started)
+		}
+		f.srv.Close()
+		<-f.stopped
+
+		// It does not answer.
+		ta, m = newServiceApp(t)
+		m.state = installed
+		if code := ta.run("service", verb); code != ExitOK || !strings.Contains(ta.stderr.String(), "warning: its keepalive does not answer yet") {
+			t.Fatalf("%s without an answer: exit %d, %q", verb, code, ta.stderr)
+		}
+
+		// Another keepalive is in the way.
+		other := startInstanceFrom(t, timedSnap(), ipc.OriginTerminal)
+		ta, m = newServiceApp(t)
+		m.state = installed
+		if code := ta.run("service", verb); code != ExitFailure || len(m.started) != 0 || stopped(other) ||
+			!strings.Contains(ta.stderr.String(), "pass --replace") {
+			t.Fatalf("%s next to another: exit %d, calls %q, %q", verb, code, m.started, ta.stderr)
+		}
+		ta, m = newServiceApp(t)
+		m.state = installed
+		if code := ta.run("service", verb, "--replace"); code != ExitOK || !stopped(other) || len(m.started) != 1 {
+			t.Fatalf("%s --replace: exit %d, stopped %v, calls %q", verb, code, stopped(other), m.started)
+		}
+		other.srv.Close()
+		<-other.stopped
+	}
+}
+
+// TestStoppingTheServiceSaysSo: stop and --replace leave the login service
+// stopped until the next login.
+func TestStoppingTheServiceSaysSo(t *testing.T) {
+	const says = "the login service stays stopped until the next login"
+	for _, origin := range []string{ipc.OriginService, ipc.OriginTerminal} {
+		want := origin == ipc.OriginService
+		f := startInstanceFrom(t, timedSnap(), origin)
+		ta := newTestApp(t)
+		if code := ta.run("stop"); code != ExitOK || strings.Contains(ta.stdout.String(), says) != want {
+			t.Fatalf("stop (%s): exit %d, %q", origin, code, ta.stdout)
+		}
+		f.srv.Close() // the fake closes in the background
+		<-f.stopped
+		f = startInstanceFrom(t, timedSnap(), origin)
+		ta = newTestApp(t)
+		srv, err := ta.replace(context.Background(), ipc.ServerInfo{}, "pid 1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		<-f.stopped
+		if strings.Contains(ta.stderr.String(), says) != want {
+			t.Fatalf("--replace (%s): %q", origin, ta.stderr)
+		}
+	}
+}
+
+func TestServiceIgnoresTerminalFlags(t *testing.T) {
+	ta, m := newServiceApp(t)
+	if code := ta.run("service", "install", "--json", "--plain", "-a"); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, ta.stderr)
+	}
+	if args := strings.Join(m.installed.Args, " "); strings.Contains(args, "json") || !strings.Contains(args, "--active") {
+		t.Fatalf("installed args %q", args)
+	}
+}
+
+// TestServiceSurvivesAFailedBatteryRead: at login the battery may not answer
+// yet; a service that ends then stays stopped until the next login.
+func TestServiceSurvivesAFailedBatteryRead(t *testing.T) {
+	ta := newTestApp(t)
+	ta.Battery = func() (platform.BatteryStatus, error) {
+		return platform.BatteryStatus{}, errors.New("battery percentage not found")
+	}
+	if code := ta.run("--plain", "--origin", "service", "-b", "20"); code != ExitOK || ta.plan == nil {
+		t.Fatalf("exit %d: %s", code, ta.stderr)
+	}
+	s := ta.plan.Session
+	if s.BatteryThreshold != 20 || !s.BatteryPause || !s.RetryPower || len(s.StartWarnings) != 1 {
+		t.Fatalf("session = %+v", s)
+	}
+	// Installing checks it, because a person is there to read the answer.
+	sa, m := newServiceApp(t)
+	sa.Battery = ta.Battery
+	if code := sa.run("service", "install", "-b", "20"); code != ExitUsage || m.installed != nil {
+		t.Fatalf("install: exit %d", code)
 	}
 }

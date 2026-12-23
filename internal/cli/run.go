@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os/signal"
 	"runtime"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -44,9 +45,14 @@ func (a *App) execute(ctx context.Context, p *Plan) error {
 // startLogging sets up the log file the plan asks for and says where it is.
 func (a *App) startLogging(p *Plan) (func() error, error) {
 	logPath, closeLog, err := a.logSetup(p.Logging)
-	if err != nil && p.Origin == ipc.OriginService {
+	switch {
+	case err == nil:
+	case p.Origin == ipc.OriginService:
 		logPath, closeLog = a.fallbackLog(p, err)
-	} else if err != nil {
+	case p.Origin == originRun: // the command matters more than its log
+		p.Session.StartWarnings = append(p.Session.StartWarnings, fmt.Sprintf("cannot write the log file (%v); running without one", err))
+		logPath, closeLog, _ = a.logSetup(logging.Options{})
+	default:
 		return nil, runtimeErr(fmt.Errorf("open log file: %w", err), "pass --log-file to choose another location")
 	}
 	if logPath != "" && p.Origin != ipc.OriginService {
@@ -89,6 +95,7 @@ func (a *App) fallbackLog(p *Plan, cause error) (string, func() error) {
 func (a *App) deps(p *Plan) session.Deps {
 	d := session.Deps{
 		Clock:     clock.Real(),
+		Zone:      clock.LocalZone(),
 		Power:     a.newPower(),
 		Activity:  activity.New(),
 		Battery:   a.Battery,
@@ -170,6 +177,7 @@ func (a *App) runTUI(ctx context.Context, p *Plan, deps session.Deps) error {
 		Look:       tui.Look{NoColor: !a.colorAllowed(), ASCII: !tui.UnicodeTerminal(a.LookupEnv, runtime.GOOS)},
 		Claim:      inst.claim,
 		LogPath:    logPath,
+		Now:        func() time.Time { return time.Now().In(deps.Zone()) },
 		LogEnabled: p.Logging.Enabled,
 		Battery:    a.Battery,
 	}

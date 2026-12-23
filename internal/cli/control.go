@@ -120,8 +120,8 @@ func (a *App) stopCommand() *cobra.Command {
 service or "keepalive run" (the command itself keeps running). The machine
 may sleep again once it has stopped.
 
-A login service started this way stays stopped until the next login; use
-"keepalive service uninstall" to remove it.`,
+A login service stopped this way stays stopped until the next login or
+"keepalive service start"; use "keepalive service uninstall" to remove it.`,
 		Example: `  keepalive stop`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -130,9 +130,9 @@ A login service started this way stays stopped until the next login; use
 			if err != nil {
 				return err
 			}
-			pid := 0
+			pid, origin := 0, ""
 			if st, err := c.Status(ctx); err == nil {
-				pid = st.PID
+				pid, origin = st.PID, st.Origin
 			}
 			if err := c.Stop(ctx); err != nil {
 				return controlErr(err)
@@ -145,10 +145,16 @@ A login service started this way stays stopped until the next login; use
 			} else {
 				fmt.Fprintln(a.Stdout, "stopped keepalive")
 			}
+			if origin == ipc.OriginService {
+				fmt.Fprintln(a.Stdout, serviceStaysStopped)
+			}
 			return nil
 		},
 	}
 }
+
+// serviceStaysStopped tells what stopping the login service's keepalive means.
+const serviceStaysStopped = `the login service stays stopped until the next login, or until "keepalive service start"`
 
 // waitGone waits until nothing answers on the control socket.
 func waitGone(ctx context.Context, limit time.Duration) error {

@@ -826,3 +826,81 @@ func TestGroupCommandTyposAreUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+// TestRunAlwaysRunsTheCommand: only a mistake on the command line keeps
+// keepalive run from running the command.
+func TestRunAlwaysRunsTheCommand(t *testing.T) {
+	noBattery := func() (platform.BatteryStatus, error) {
+		return platform.BatteryStatus{}, errors.New("battery percentage not found")
+	}
+	low := func() (platform.BatteryStatus, error) {
+		return platform.BatteryStatus{Percentage: 10, Available: true}, nil
+	}
+	tests := []struct {
+		name, file string
+		env        map[string]string
+		args       []string
+		battery    func() (platform.BatteryStatus, error)
+		noHome     bool
+		warning    string // "" means none
+		check      func(session.Config) bool
+	}{
+		{name: "limits from the config file do not apply",
+			file: "duration = 45\nbattery = 20\nschedule = \"mon-fri 09:00-17:00\"\nactive = true\n",
+			check: func(s session.Config) bool {
+				return s.Duration == 0 && s.BatteryThreshold == 0 && s.Schedule == nil && s.Active
+			}},
+		{name: "nor from the environment", env: map[string]string{"KEEPALIVE_BATTERY": "20", "KEEPALIVE_DURATION": "2h"},
+			check: func(s session.Config) bool { return s.Duration == 0 && s.BatteryThreshold == 0 }},
+		{name: "flags do", args: []string{"-d", "2h", "-b", "20", "--schedule", "daily 09:00-17:00"},
+			check: func(s session.Config) bool {
+				return s.Duration == 2*time.Hour && s.BatteryThreshold == 20 && s.Schedule != nil
+			}},
+		{name: "low battery", args: []string{"-b", "20"}, battery: low,
+			check: func(s session.Config) bool { return s.BatteryThreshold == 20 }},
+		{name: "no battery", args: []string{"-b", "20"}, battery: noBattery, warning: "--battery is ignored: ",
+			check: func(s session.Config) bool { return s.BatteryThreshold == 0 }},
+		{name: "broken config file", file: "nonsense", args: []string{"-a"}, warning: "the config file is ignored: ",
+			check: func(s session.Config) bool { return s.Active }},
+		{name: "broken variable", env: map[string]string{"KEEPALIVE_ACTIVE": "maybe"}, warning: "KEEPALIVE_* variables are ignored: "},
+		{name: "no home directory", noHome: true, args: []string{"-a"}, warning: "the config file is ignored: ",
+			check: func(s session.Config) bool { return s.Active }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ta := newTestApp(t)
+			if tt.file != "" {
+				if err := os.WriteFile(ta.configPath, []byte(tt.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for k, v := range tt.env {
+				ta.env[k] = v
+			}
+			if tt.battery != nil {
+				ta.Battery = tt.battery
+			}
+			if tt.noHome {
+				ta.DefaultConfigPath = func() (string, error) { return "", errors.New("$HOME is not defined") }
+			}
+			code := ta.run(append(append([]string{"run"}, tt.args...), "--", "make")...)
+			if code != ExitOK || !slices.Equal(ta.argv, []string{"make"}) {
+				t.Fatalf("exit %d, command %q: %s", code, ta.argv, ta.stderr)
+			}
+			s := ta.plan.Session
+			if tt.check != nil && !tt.check(s) {
+				t.Fatalf("session = %+v", s)
+			}
+			if tt.warning == "" && len(s.StartWarnings) != 0 ||
+				tt.warning != "" && (len(s.StartWarnings) != 1 || !strings.Contains(s.StartWarnings[0], tt.warning)) {
+				t.Fatalf("warnings %q, want %q", s.StartWarnings, tt.warning)
+			}
+		})
+	}
+	for _, args := range [][]string{{"-d", "abc"}, {"-b", "101"}, {"--config", "/nonexistent/keepalive.toml"}} {
+		ta := newTestApp(t)
+		if code := ta.run(append(append([]string{"run"}, args...), "--", "make")...); code != ExitUsage || ta.argv != nil {
+			t.Fatalf("%q: exit %d, command %q", args, code, ta.argv)
+		}
+	}
+}

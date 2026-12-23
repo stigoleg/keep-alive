@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,13 @@ func (f *fakeInstance) record(call string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call)
+}
+
+// recorded returns the calls so far; the server may still be working on one.
+func (f *fakeInstance) recorded() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
 }
 
 func (f *fakeInstance) Stop(r session.Reason) {
@@ -187,7 +195,7 @@ func TestActiveExtendStop(t *testing.T) {
 		}
 	}
 	want := "active off,extend 10m0s,extend -15m0s,extend 30m0s,stop ipc"
-	if got := strings.Join(f.calls, ","); got != want {
+	if got := strings.Join(f.recorded(), ","); got != want {
 		t.Fatalf("calls = %s, want %s", got, want)
 	}
 	if !strings.HasPrefix(ta.stdout.String(), "stopped keepalive (pid ") {
@@ -224,8 +232,8 @@ func TestExtendErrors(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2", args, code)
 		}
 	}
-	if len(f.calls) != 0 {
-		t.Fatalf("calls = %v", f.calls)
+	if len(f.recorded()) != 0 {
+		t.Fatalf("calls = %v", f.recorded())
 	}
 }
 
@@ -333,21 +341,67 @@ func (failingPower) Acquire(context.Context, power.Options) (power.Hold, error) 
 	return nil, &power.Error{Err: errors.New("no inhibitor answered"), Hint: "start a desktop session"}
 }
 
-// TestServiceRestartsDoNotRepeatNotifications: a service that fails at
-// every start (and is restarted by its manager) notifies once per kind
-// every ten minutes, not once per start.
+// brieflyPower hands out one hold, which is lost at once, and then fails.
+type brieflyPower struct {
+	calls  int
+	failed chan struct{} // closed by the first failure
+}
+
+func (*brieflyPower) Name() string { return "briefly" }
+
+func (p *brieflyPower) Acquire(context.Context, power.Options) (power.Hold, error) {
+	p.calls++
+	if p.calls == 1 {
+		return lostHold{}, nil
+	}
+	if p.calls == 2 {
+		defer close(p.failed)
+	}
+	return nil, errors.New("no inhibitor answered")
+}
+
+type lostHold struct{}
+
+func (lostHold) Release() error   { return nil }
+func (lostHold) Describe() string { return "a hold" }
+func (lostHold) Lost() <-chan error {
+	ch := make(chan error, 1)
+	ch <- errors.New("the desktop is gone")
+	return ch
+}
+
+// TestServiceRestartsDoNotRepeatNotifications: a service that cannot keep
+// the system awake at any start (and is restarted by its manager) notifies
+// once per kind every ten minutes, not once per start. It keeps trying.
 func TestServiceRestartsDoNotRepeatNotifications(t *testing.T) {
 	n := &recordingNotifier{}
 	state := t.TempDir()
-	for range 3 {
+	for range 2 {
 		ta := newTestApp(t)
 		ta.runSession = nil // the real headless run
-		ta.newPower = func() power.Inhibitor { return failingPower{} }
+		p := &brieflyPower{failed: make(chan struct{})}
+		ta.newPower = func() power.Inhibitor { return p }
 		ta.Notifier = n
 		ta.stateDir = func() (string, error) { return state, nil }
 		ta.logSetup = func(logging.Options) (string, func() error, error) { return "", func() error { return nil }, nil }
-		if code := ta.run("--plain", "--origin", "service"); code != ExitFailure {
-			t.Fatalf("exit %d, want 1: %s", code, ta.stderr)
+		code := make(chan int, 1)
+		go func() { code <- ta.run("--plain", "--origin", "service") }()
+		select {
+		case <-p.failed:
+		case c := <-code:
+			t.Fatalf("the service ended with exit %d: %s", c, ta.stderr)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the service did not try again")
+		}
+		c, err := ipc.Dial(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Stop(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if c := <-code; c != ExitOK {
+			t.Fatalf("exit %d: %s", c, ta.stderr)
 		}
 	}
 	if len(n.sent) != 1 || !strings.Contains(n.sent[0], "no inhibitor answered") {

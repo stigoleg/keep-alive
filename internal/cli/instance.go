@@ -106,6 +106,7 @@ func describeOther(ctx context.Context, err error) string {
 // replace asks the running instance to stop and takes the lock once it is
 // free.
 func (a *App) replace(ctx context.Context, info ipc.ServerInfo, other string) (*ipc.Server, error) {
+	wasService := a.serviceInstance(ctx) > 0
 	if c, err := ipc.Dial(ctx); err == nil {
 		if err := c.Stop(ctx); err != nil {
 			slog.Warn("replace: stop request failed", "err", err)
@@ -116,6 +117,9 @@ func (a *App) replace(ctx context.Context, info ipc.ServerInfo, other string) (*
 		srv, err := ipc.Listen(info)
 		if err == nil {
 			fmt.Fprintf(a.Stderr, "keepalive: replaced the running keepalive (%s)\n", other)
+			if wasService {
+				fmt.Fprintln(a.Stderr, "keepalive: "+serviceStaysStopped)
+			}
 			return srv, nil
 		}
 		if !errors.Is(err, ipc.ErrAlreadyRunning) {

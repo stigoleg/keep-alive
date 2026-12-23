@@ -94,6 +94,9 @@ func (a *App) executeRun(ctx context.Context, p *Plan, argv []string) error {
 			// Nothing keeps the machine awake, but the command matters
 			// more: run it anyway and say so.
 			res := finish(session.ReasonError)
+			for _, w := range p.Session.StartWarnings { // only a session that starts reports them
+				_ = pr.Print(session.Event{Time: a.Now(), Type: session.EventWarning, Message: w})
+			}
 			if res.Err != nil && !p.JSON { // --json printed the error event
 				a.warnNoPower(res.Err)
 			}
