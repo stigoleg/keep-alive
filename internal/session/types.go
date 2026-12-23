@@ -40,6 +40,10 @@ type Config struct {
 	// Command names the command `keepalive run` waits for; it only shows up
 	// in Snapshot.Watching (the CLI stops the session when it exits).
 	Command string
+	// RetryPower keeps the session running when the first power hold cannot
+	// be taken, and tries again: the login service may start before the
+	// desktop is ready.
+	RetryPower bool
 	// StartWarnings are shown as warning events right after the start
 	// event; the caller logs them.
 	StartWarnings []string
@@ -47,7 +51,10 @@ type Config struct {
 
 // Deps are the session's collaborators; tests pass fakes.
 type Deps struct {
-	Clock    clock.Clock
+	Clock clock.Clock
+	// Zone is the time zone the work hours are in; it may change while the
+	// session runs. nil means the clock's.
+	Zone     func() *time.Location
 	Power    power.Inhibitor
 	Activity activity.Simulator
 	Battery  func() (platform.BatteryStatus, error)

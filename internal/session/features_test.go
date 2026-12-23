@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -696,6 +697,34 @@ func TestBatteryPauseOutsideWorkHours(t *testing.T) {
 	h.assertCounts(1, 0)
 	if st := h.s.Snapshot(); st.Paused != "" || st.PowerHold == "" {
 		t.Fatalf("after the battery recovered: %+v", st)
+	}
+	h.s.Stop(ReasonUser)
+	h.finish(ReasonUser)
+}
+
+// TestScheduleFollowsTheTimeZone: the work hours are in the time zone the
+// computer is in now, not the one it was in when keepalive started.
+func TestScheduleFollowsTheTimeZone(t *testing.T) {
+	h := newHarness(t, Config{})
+	var zone atomic.Pointer[time.Location]
+	zone.Store(time.UTC)
+	h.s = New(Config{Schedule: mustSchedule(t, "daily 09:00-11:00")},
+		Deps{Clock: h.clk, Power: h.power, Activity: h.sim, Zone: zone.Load})
+	var unsub func()
+	h.events, unsub = h.s.Subscribe()
+	t.Cleanup(unsub)
+	h.start() // 10:00 UTC
+	if s := h.seen[0].Snapshot; !s.InWindow || !s.NextChange.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("started snapshot = %+v", s)
+	}
+	zone.Store(time.FixedZone("Tokyo", 9*3600)) // 19:00 there
+	h.clk.Advance(30 * time.Second)             // the heartbeat
+	ev := h.waitFor(EventSchedule)
+	if ev.Message != "outside work hours until Mon 09:00" || ev.Snapshot.InWindow {
+		t.Fatalf("after travelling: %q, %+v", ev.Message, ev.Snapshot)
+	}
+	if want := t0.Add(14 * time.Hour); !ev.Snapshot.NextChange.Equal(want) { // Mon 00:00 UTC
+		t.Fatalf("NextChange = %v, want %v", ev.Snapshot.NextChange, want)
 	}
 	h.s.Stop(ReasonUser)
 	h.finish(ReasonUser)

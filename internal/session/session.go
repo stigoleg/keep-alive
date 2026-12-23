@@ -196,6 +196,7 @@ type loop struct {
 	powerLost    <-chan error // the hold's power.Watcher channel; nil when not watched
 	powerRetry   clock.Timer  // armed while the hold is lost
 	powerRetries int          // re-acquire attempts since the loss
+	powerNotify  int          // the failed attempt that is worth a notification
 
 	batteryBusy    bool
 	batteryFailing bool
@@ -241,18 +242,22 @@ func (l *loop) run() Result {
 	if err := l.startWatch(); err != nil {
 		return l.finish(ReasonError, err)
 	}
-	l.inWindow = cfg.Schedule == nil || cfg.Schedule.In(l.clk.Now())
+	l.inWindow = cfg.Schedule == nil || cfg.Schedule.In(l.local(l.clk.Now()))
+	var powerErr error
 	if l.awake() {
 		hold, err := l.s.deps.Power.Acquire(l.ctx, l.powerOptions())
-		if err != nil {
-			if l.ctx.Err() != nil {
-				return l.finish(ReasonSignal, nil)
-			}
+		switch {
+		case err == nil:
+			l.hold = hold
+			l.watchPower()
+			l.snap.PowerHold = hold.Describe()
+		case l.ctx.Err() != nil:
+			return l.finish(ReasonSignal, nil)
+		case !cfg.RetryPower:
 			return l.finish(ReasonError, fmt.Errorf("keep the system awake: %w", err))
+		default:
+			powerErr = err
 		}
-		l.hold = hold
-		l.watchPower()
-		l.snap.PowerHold = hold.Describe()
 	}
 	// Session times are wall-clock times (Round(0) drops the monotonic
 	// reading): the monotonic clock stops while the machine sleeps, so a
@@ -262,7 +267,7 @@ func (l *loop) run() Result {
 	l.snap.StartedAt = now
 	l.snap.Running = true
 	l.snap.InWindow = l.inWindow
-	l.armSchedule(now)
+	l.armSchedule(l.local(now))
 	if cfg.Duration > 0 {
 		l.snap.EndsAt = now.Add(cfg.Duration)
 	}
@@ -278,6 +283,9 @@ func (l *loop) run() Result {
 	l.emit(EventStarted, "", "")
 	for _, w := range cfg.StartWarnings {
 		l.emit(EventWarning, "", w)
+	}
+	if powerErr != nil {
+		l.powerFailed(powerErr)
 	}
 
 	if !l.snap.EndsAt.IsZero() && !now.Before(l.snap.EndsAt) {
@@ -624,9 +632,18 @@ func (l *loop) watchPower() {
 // until a new one replaces it) and starts re-acquiring.
 func (l *loop) handlePowerLost(err error) {
 	l.powerLost = nil
-	l.powerRetries = 0
+	l.powerRetries, l.powerNotify = 0, 1
 	l.snap.PowerHold = ""
 	l.warn(fmt.Sprintf("power hold lost (%v); re-acquiring", err))
+	l.schedulePowerRetry()
+}
+
+// powerFailed starts retrying a hold that could not be taken when the
+// session or its work hours started. Right after login or waking up the
+// desktop may need a few seconds, so the user hears of it later.
+func (l *loop) powerFailed(err error) {
+	l.warn(fmt.Sprintf("could not keep the system awake (%v); retrying", err))
+	l.powerRetries, l.powerNotify = 0, 3
 	l.schedulePowerRetry()
 }
 
@@ -647,9 +664,12 @@ func (l *loop) reacquirePower() {
 	hold, err := l.s.deps.Power.Acquire(l.ctx, l.powerOptions())
 	if err != nil {
 		slog.Warn("session: re-acquiring the power hold failed", "attempt", l.powerRetries, "err", err)
-		if l.powerRetries == 1 {
-			l.notify(notifyPower, "Keep-Alive: cannot keep the system awake",
-				fmt.Sprintf("the sleep prevention was lost and could not be restored (%v); still retrying", err))
+		if l.powerRetries == l.powerNotify {
+			what := "the sleep prevention was lost and could not be restored"
+			if l.powerNotify > 1 {
+				what = "sleep could not be prevented"
+			}
+			l.notify(notifyPower, "Keep-Alive: cannot keep the system awake", fmt.Sprintf("%s (%v); still retrying", what, err))
 		}
 		l.schedulePowerRetry()
 		return

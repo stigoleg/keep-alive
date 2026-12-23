@@ -193,3 +193,41 @@ func TestStopWhilePowerHoldLost(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+// TestFirstPowerHoldIsRetried: the login service may start before the
+// desktop is ready to keep the system awake.
+func TestFirstPowerHoldIsRetried(t *testing.T) {
+	h, p := newLossHarness(t)
+	n := &fakeNotifier{}
+	h.s = New(Config{RetryPower: true}, Deps{Clock: h.clk, Power: p, Notifier: n})
+	var unsub func()
+	h.events, unsub = h.s.Subscribe()
+	t.Cleanup(unsub)
+	p.setFailures(2)
+	h.start()
+	p.waitAttempt(t)
+	if ev := h.waitFor(EventWarning); !strings.Contains(ev.Message, "could not keep the system awake (bus down); retrying") {
+		t.Fatalf("warning = %q", ev.Message)
+	}
+	for _, d := range []time.Duration{time.Second, 2 * time.Second} {
+		advanceToRetry(t, h, d)
+		p.waitAttempt(t)
+	}
+	if ev := h.waitFor(EventWarning); ev.Snapshot.PowerHold != "hold 1" {
+		t.Fatalf("PowerHold = %q after %q", ev.Snapshot.PowerHold, ev.Message)
+	}
+	h.s.Stop(ReasonUser)
+	h.finish(ReasonUser)
+	if got := n.list(); len(got) != 0 {
+		t.Fatalf("notified about a hold that came quickly: %q", got)
+	}
+}
+
+func TestFirstPowerHoldFailureEndsOtherSessions(t *testing.T) {
+	h, p := newLossHarness(t)
+	p.setFailures(1)
+	h.run()
+	if r := h.finish(ReasonError); r.Err == nil || !strings.Contains(r.Err.Error(), "bus down") {
+		t.Fatalf("Err = %v", r.Err)
+	}
+}

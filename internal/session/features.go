@@ -16,6 +16,14 @@ import (
 
 // ---- work hours ----
 
+// local is t in the time zone the user is in now.
+func (l *loop) local(t time.Time) time.Time {
+	if zone := l.s.deps.Zone; zone != nil {
+		return t.In(zone())
+	}
+	return t
+}
+
 // armSchedule records the next schedule change and arms its timer.
 func (l *loop) armSchedule(now time.Time) {
 	sched := l.s.cfg.Schedule
@@ -39,13 +47,13 @@ func (l *loop) armSchedule(now time.Time) {
 
 // checkSchedule enters or leaves the work hours when the clock says so. It
 // runs on the transition timer and on every heartbeat, so a missed timer
-// (sleep, wall-clock changes) corrects itself.
+// (sleep, a changed clock or time zone) corrects itself.
 func (l *loop) checkSchedule() {
 	sched := l.s.cfg.Schedule
 	if sched == nil {
 		return
 	}
-	now := l.clk.Now().Round(0) // wall clock, like EndsAt
+	now := l.local(l.clk.Now().Round(0)) // wall clock, like EndsAt
 	in := sched.In(now)
 	changed := in != l.inWindow
 	if changed {
@@ -98,9 +106,7 @@ func (l *loop) wake(wasAwake bool) {
 func (l *loop) resume() {
 	hold, err := l.s.deps.Power.Acquire(l.ctx, l.powerOptions())
 	if err != nil {
-		l.warn(fmt.Sprintf("could not keep the system awake (%v); retrying", err))
-		l.powerRetries = 0
-		l.schedulePowerRetry()
+		l.powerFailed(err)
 	} else {
 		l.hold = hold
 		l.watchPower()
