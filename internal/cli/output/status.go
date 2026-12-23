@@ -167,6 +167,8 @@ func originName(o string) string {
 	switch o {
 	case "service":
 		return "by the login service"
+	case "app":
+		return "by the menu bar app"
 	case "run":
 		return "by keepalive run"
 	case "terminal", "":

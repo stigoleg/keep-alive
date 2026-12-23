@@ -135,6 +135,7 @@ func (a *App) Command() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "keepalive %s\n", a.Version)
 		},
 	})
+	root.AddCommand(a.bridgeCommand())
 	root.AddCommand(control...)
 	root.AddCommand(setup...)
 	root.InitDefaultCompletionCmd()
