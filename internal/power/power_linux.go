@@ -41,26 +41,47 @@ func platformMechanisms() []Mechanism {
 // shared godbus connection, so closing it closes nobody else's.
 type godbusConn struct{ c *dbus.Conn }
 
-func connectSystemBus(context.Context) (dbusConn, error) {
-	c, err := dbus.ConnectSystemBus()
-	if err != nil {
-		return nil, err
+func connectSystemBus(ctx context.Context) (dbusConn, error) {
+	return connectBus(ctx, func(o dbus.ConnOption) (*dbus.Conn, error) { return dbus.ConnectSystemBus(o) })
+}
+
+// connectBus bounds the connection attempt by ctx and dbusCallTimeout; the
+// connection itself lives until it is closed.
+func connectBus(ctx context.Context, dial func(dbus.ConnOption) (*dbus.Conn, error)) (dbusConn, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbusCallTimeout)
+	defer cancel()
+	life, end := context.WithCancel(context.Background())
+	type result struct {
+		c   *dbus.Conn
+		err error
 	}
-	return godbusConn{c}, nil
+	done := make(chan result, 1)
+	go func() {
+		c, err := dial(dbus.WithContext(life))
+		done <- result{c, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			end()
+			return nil, r.err
+		}
+		context.AfterFunc(r.c.Context(), end)
+		return godbusConn{r.c}, nil
+	case <-ctx.Done():
+		end() // closes the connection, also one that completes after all
+		return nil, noAnswer(ctx, ctx.Err())
+	}
 }
 
 // connectSessionBus connects to the session bus without godbus's dbus-launch
 // autolaunch, which would start a bus of our own over SSH.
-func connectSessionBus(context.Context) (dbusConn, error) {
+func connectSessionBus(ctx context.Context) (dbusConn, error) {
 	addr := sessionBusAddress()
 	if addr == "" {
 		return nil, errors.New("no session bus (DBUS_SESSION_BUS_ADDRESS is unset and $XDG_RUNTIME_DIR/bus does not exist)")
 	}
-	c, err := dbus.Connect(addr)
-	if err != nil {
-		return nil, err
-	}
-	return godbusConn{c}, nil
+	return connectBus(ctx, func(o dbus.ConnOption) (*dbus.Conn, error) { return dbus.Connect(addr, o) })
 }
 
 func sessionBusAddress() string {

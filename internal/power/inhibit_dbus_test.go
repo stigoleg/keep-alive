@@ -486,3 +486,50 @@ func (f *fakeFallbackHold) Release() error {
 
 func (f *fakeFallbackHold) Describe() string   { return "systemd-inhibit(sleep:idle)" }
 func (f *fakeFallbackHold) Lost() <-chan error { return f.lost }
+
+// hungConn is a bus whose service never replies to method.
+type hungConn struct {
+	*fakeConn
+	method string
+}
+
+func (c hungConn) Call(ctx context.Context, dest, path, method string, args ...any) ([]any, error) {
+	if method != c.method {
+		return c.fakeConn.Call(ctx, dest, path, method, args...)
+	}
+	c.rec.record(fakeCall{bus: c.name, dest: dest, path: path, method: method, args: args})
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestHungDesktopServiceIsSkipped: a service that never answers costs its
+// time limit once, and the others still get their hold.
+func TestHungDesktopServiceIsSkipped(t *testing.T) {
+	defer func(d time.Duration) { dbusCallTimeout = d }(dbusCallTimeout)
+	dbusCallTimeout = 30 * time.Millisecond
+	rec := &recorder{}
+	sys, ses := newFakeConn("system", rec), newFakeConn("session", rec)
+	sys.owners[logindName] = true
+	ses.owners[screenSaverService.name], ses.owners[powerManagementService.name] = true, true
+	ses.replies[powerManagementService.iface+".Inhibit"] = reply(uint32(7))
+	screenSaver := screenSaverService.iface + ".Inhibit"
+	d := &dbusInhibitor{
+		system:  func(context.Context) (dbusConn, error) { return hungConn{sys, logindInhibit}, nil },
+		session: func(context.Context) (dbusConn, error) { return hungConn{ses, screenSaver}, nil },
+	}
+	start := time.Now()
+	h, err := d.Acquire(context.Background(), Options{KeepDisplay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Release()
+	if got := h.Describe(); got != powerManagementService.name {
+		t.Fatalf("hold = %q, want only %q", got, powerManagementService.name)
+	}
+	if n := len(rec.callsTo(screenSaver)); n != 1 {
+		t.Fatalf("the hung service was called %d times", n)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("Acquire took %v", took)
+	}
+}

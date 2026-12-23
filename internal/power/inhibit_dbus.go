@@ -46,6 +46,37 @@ type dbusConn interface {
 	Close() error
 }
 
+// dbusCallTimeout bounds each call and connection attempt while a hold is
+// taken. The session waits for the hold, so a desktop service that hangs
+// must not keep it waiting.
+var dbusCallTimeout = 5 * time.Second
+
+// bounded gives every call on a connection dbusCallTimeout to finish.
+type bounded struct{ dbusConn }
+
+func (b bounded) HasOwner(ctx context.Context, name string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbusCallTimeout)
+	defer cancel()
+	ok, err := b.dbusConn.HasOwner(ctx, name)
+	return ok, noAnswer(ctx, err)
+}
+
+func (b bounded) Call(ctx context.Context, dest, path, method string, args ...any) ([]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbusCallTimeout)
+	defer cancel()
+	body, err := b.dbusConn.Call(ctx, dest, path, method, args...)
+	return body, noAnswer(ctx, err)
+}
+
+var errNoAnswer = errors.New("no answer in time")
+
+func noAnswer(ctx context.Context, err error) error {
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errNoAnswer
+	}
+	return err
+}
+
 // dbusError is a D-Bus error reply.
 type dbusError struct {
 	Name    string
@@ -244,14 +275,15 @@ func (h *dbusHold) lockLogind(ctx context.Context, connect func(context.Context)
 	if err != nil {
 		return fmt.Errorf("system bus: %w", err)
 	}
-	if ok, err := conn.HasOwner(ctx, logindName); err != nil || !ok {
+	bus := bounded{conn}
+	if ok, err := bus.HasOwner(ctx, logindName); err != nil || !ok {
 		conn.Close()
 		if err != nil {
 			return fmt.Errorf("logind: %w", err)
 		}
 		return errors.New("logind: not running")
 	}
-	body, err := conn.Call(ctx, logindName, logindPath, logindInhibit, what, appName, reason, "block")
+	body, err := bus.Call(ctx, logindName, logindPath, logindInhibit, what, appName, reason, "block")
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("logind: %w", err)
@@ -280,9 +312,10 @@ func (h *dbusHold) inhibitDesktop(ctx context.Context, connect func(context.Cont
 	if err != nil {
 		return []string{fmt.Sprintf("session bus: %v", err)}
 	}
+	bus := bounded{conn}
 	var problems []string
 	try := func(svc desktopService, args ...any) {
-		if ok, err := conn.HasOwner(ctx, svc.name); err != nil || !ok {
+		if ok, err := bus.HasOwner(ctx, svc.name); err != nil || !ok {
 			if err != nil {
 				problems = append(problems, fmt.Sprintf("%s: %v", svc.name, err))
 			}
@@ -290,9 +323,12 @@ func (h *dbusHold) inhibitDesktop(ctx context.Context, connect func(context.Cont
 		}
 		var lastErr error
 		for _, path := range svc.paths {
-			body, err := conn.Call(ctx, svc.name, path, svc.iface+".Inhibit", args...)
+			body, err := bus.Call(ctx, svc.name, path, svc.iface+".Inhibit", args...)
 			if err != nil {
 				lastErr = err
+				if errors.Is(err, errNoAnswer) {
+					break // it hangs; another path would too
+				}
 				continue
 			}
 			cookie, err := decodeCookie(body)

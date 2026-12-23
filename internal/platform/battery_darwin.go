@@ -3,12 +3,18 @@
 package platform
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// pmsetTimeout bounds the helper: a battery check that hangs would be the
+// session's last one.
+const pmsetTimeout = 10 * time.Second
 
 var darwinBatteryPercent = regexp.MustCompile(`(\d+)%`)
 
@@ -28,9 +34,14 @@ func parseDarwinBatteryPercentage(output string) (int, error) {
 	return percentage, nil
 }
 
-// GetBatteryStatus reads the internal battery through pmset.
-func GetBatteryStatus() (BatteryStatus, error) {
-	out, err := exec.Command("pmset", "-g", "batt").CombinedOutput()
+// pmsetBatteryStatus reads the internal battery through pmset, for builds
+// without cgo and when IOKit has no answer.
+func pmsetBatteryStatus() (BatteryStatus, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), pmsetTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "pmset", "-g", "batt")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return BatteryStatus{}, fmt.Errorf("failed to read battery status: %v", err)
 	}
