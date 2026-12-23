@@ -297,10 +297,17 @@ func TestBridgeReportsWhyNothingStarted(t *testing.T) {
 // TestBridgeUsesItsConfigFile: --config of the bridge counts for its sessions.
 func TestBridgeUsesItsConfigFile(t *testing.T) {
 	path := t.TempDir() + "/c.toml"
-	if err := os.WriteFile(path, []byte("[profiles.work]\nbattery = 33\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("battery = 44\nduration = 90\nactive_idle = \"5m\"\n[profiles.work]\nbattery = 33\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := startBridge(t, "--config", path)
 	c.ok(`"cmd":"start","args":["--profile=work"]`)
-	c.state("the profile", func(s bridgeState) bool { return running(s) && s.Snapshot.Battery.Threshold == 33 })
+	c.state("the profile", func(s bridgeState) bool {
+		return running(s) && s.Snapshot.Battery.Threshold == 33 && s.Snapshot.EndsAt != nil
+	})
+	// Without a profile the app's own choices are all there is to a limit.
+	c.ok(`"cmd":"start"`)
+	c.state("no limits", func(s bridgeState) bool {
+		return running(s) && s.Snapshot.Battery.Threshold == 0 && s.Snapshot.EndsAt == nil
+	})
 }

@@ -1,0 +1,3 @@
+import KeepAliveUI
+
+KeepAliveApp.main()

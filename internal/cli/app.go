@@ -359,7 +359,9 @@ func (a *App) plan(cmd *cobra.Command, f *sessionFlags, origin string) (*Plan, e
 	if err != nil {
 		return nil, err
 	}
-	if origin == originRun {
+	if origin == originRun || (origin == ipc.OriginApp && res.Profile == "") {
+		// The menu bar app shows its limits and passes them all; those of
+		// the file count when it starts a profile.
 		flagsOnly(&res)
 	}
 	fs := cmd.Flags()
