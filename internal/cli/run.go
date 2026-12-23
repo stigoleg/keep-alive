@@ -179,6 +179,7 @@ func (a *App) runTUI(ctx context.Context, p *Plan, deps session.Deps) error {
 		LogPath:    logPath,
 		Now:        func() time.Time { return time.Now().In(deps.Zone()) },
 		LogEnabled: p.Logging.Enabled,
+		Title:      a.showsTitle(),
 		Battery:    a.Battery,
 	}
 	if p.Replace {
@@ -220,6 +221,9 @@ func (a *App) runTUI(ctx context.Context, p *Plan, deps session.Deps) error {
 		}
 	}()
 
+	if opts.Title {
+		defer keepTitle(a.Stdout)()
+	}
 	final, runErr := prog.Run()
 	stopErr := model.Shutdown()
 	if fm, ok := final.(tui.Model); ok && fm.FinalMessage() != "" {
