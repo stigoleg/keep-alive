@@ -7,6 +7,11 @@ All notable changes to keepalive. Releases before 2.0.0 are described on the
 
 ### Added
 
+- **A menu bar app for macOS.** KeepAlive.app is optional and has everything
+  the command line has: sessions, pause, end time, profiles, settings, the
+  login service, a health check and running a command. It is a native app
+  around the same keepalive, for macOS 14 and later:
+  `brew install --cask stigoleg/tap/keepalive-app`.
 - **Pause and resume.** `keepalive pause 1h` lets the machine sleep for a
   while and `keepalive resume` ends that early; in the dashboard, press `p`.
   A session with an end still ends on time.
@@ -19,6 +24,10 @@ All notable changes to keepalive. Releases before 2.0.0 are described on the
 - **Profiles.** `[profiles.work]` in the config file is a named set of
   settings, used with `--profile work` or `KEEPALIVE_PROFILE`, also by
   `service install`, `run` and `config show`.
+- **Settings from the command line.** `keepalive config set battery=20`,
+  `config unset battery` and `config remove-profile work` change the config
+  file and keep its comments; `--profile` changes a profile.
+- `config show --json` and `service status --json`.
 - `keepalive service start` and `service restart` keep the flags the service
   was installed with. Hints used to say to install again, which lost them.
 - The interactive UI follows the terminal's width up to 100 columns, with two
@@ -56,6 +65,7 @@ All notable changes to keepalive. Releases before 2.0.0 are described on the
 - Windows: installing the service again always ends the old one, also when
   Windows is not in English.
 - `extend` accepts `--config` and other global flags instead of failing.
+- `status --follow` always shows how the session ended.
 - Logging continues when the old log file cannot be rotated.
 - `service install` no longer stores `--json`, and the config template shows
   the real default of `active_idle` (3m).

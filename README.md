@@ -10,12 +10,14 @@ holds the operating system's own sleep inhibitors, so nothing changes in
 your power settings and the hold ends when keepalive does, even if it
 crashes. With `-a` it also simulates activity, so Microsoft Teams and Slack
 keep showing you as Active. It runs on macOS, Windows and Linux, as an
-interactive terminal UI, a headless command or a login service.
+interactive terminal UI, a headless command or a login service, and on macOS
+also as a [menu bar app](#menu-bar-app-macos).
 
 ## Contents
 
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Menu bar app (macOS)](#menu-bar-app-macos)
 - [Activity simulation](#activity-simulation)
 - [Platform setup](#platform-setup)
 - [Work hours](#work-hours)
@@ -39,6 +41,13 @@ brew install --cask stigoleg/tap/keepalive
 
 Upgrading from 1.x, which was a formula: run `brew uninstall keepalive`
 first.
+
+The [menu bar app](#menu-bar-app-macos) is a separate download, with or
+without the command line tool (macOS 14 or later):
+
+```sh
+brew install --cask stigoleg/tap/keepalive-app
+```
 
 ### Scoop (Windows)
 
@@ -72,6 +81,7 @@ Every release has these archives, plus `checksums.txt`:
 | Platform | Archive |
 |---|---|
 | macOS 13+ (Intel and Apple silicon) | `keepalive_<version>_darwin_universal.tar.gz` |
+| macOS 14+, the menu bar app | `KeepAlive_<version>_darwin_universal.zip` |
 | Linux | `keepalive_<version>_linux_<arch>.tar.gz` (`amd64`, `arm64`, `386`, `armv7`) |
 | Windows | `keepalive_<version>_windows_<arch>.zip` (`amd64`, `arm64`) |
 
@@ -137,6 +147,48 @@ It follows the width of the terminal, with two columns from 88 columns. `p`
 pauses and resumes, `+` and `-` move the end by 15 minutes, `?` lists every
 key. The terminal's title shows the time left, so you can see it from another
 tab.
+
+## Menu bar app (macOS)
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-idle-dark.webp">
+    <img src="docs/images/panel-idle-light.webp" width="300" alt="The panel while the Mac may sleep, with quick durations, profiles and switches">
+  </picture>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-running-dark.webp">
+    <img src="docs/images/panel-running-light.webp" width="300" alt="The panel during a session, with the time left, pause, stop and the simulated activity">
+  </picture>
+</p>
+
+KeepAlive.app puts keepalive in the menu bar. Click the cup to keep the Mac
+awake until you stop it, for a while, until a time, during work hours, while
+an app runs, or with a [profile](#profiles). While a session runs, the panel
+shows the time left and the simulated activity, and has pause, ±15 minutes, a
+new end time and stop. The app is orange while the Mac is kept awake and blue
+while it may sleep.
+
+The app carries its own keepalive and does everything through it, so both
+behave the same and share the [config file](#configuration):
+
+- It shows and controls a session from a terminal or the login service too.
+  Only one session runs at a time; the app asks before it replaces another.
+- A session that the app started ends when you quit the app, also if it
+  crashes. For a session that goes on without the app, use the
+  [login service](#background-service).
+- The panel's switches start from the config file. Duration, work hours and
+  battery limit come from the panel, or from the profile you start.
+- **Settings** opens the app's window. It edits the config file, with a page
+  for the session defaults and one for each profile, and has the login
+  service and a health check (`keepalive doctor`). There you can also open
+  the app at login and choose what it starts.
+- **Run Command** keeps the Mac awake until a command ends, like
+  `keepalive run`.
+
+To simulate activity, allow **KeepAlive** under System Settings → Privacy &
+Security → Accessibility and Input Monitoring. This is separate from the
+permission of your terminal. A login service that the app installs runs the
+keepalive inside the app, so remove the service before you delete the app.
 
 ## Activity simulation
 
@@ -415,6 +467,15 @@ KEEPALIVE_ACTIVE_IDLE=3m keepalive -a
 `config init` does not touch an existing file; `config init --force`
 replaces it and keeps the old one as `config.toml.bak`.
 
+Single settings can also be changed without an editor. The rest of the file,
+with its comments, stays as it is:
+
+```sh
+keepalive config set battery=20 active=true
+keepalive config unset battery
+keepalive config show --json     # for scripts
+```
+
 ### Profiles
 
 A profile is a named set of the same settings, in a table at the end of the
@@ -438,8 +499,9 @@ keepalive service install --profile work
 KEEPALIVE_PROFILE=work keepalive config show
 ```
 
-It changes only the settings it names. `keepalive run` and `config show` take
-`--profile` too.
+It changes only the settings it names. `keepalive run`, `config show`,
+`config set` and `config unset` take `--profile` too, and
+`keepalive config remove-profile presenting` removes one.
 
 ### Control socket
 
@@ -559,7 +621,9 @@ list; the ones that break scripts:
 - Release files are named `keepalive_<version>_<os>_<arch>`, and Homebrew
   installs a cask.
 - The Go module is `github.com/stigoleg/keep-alive/v2`.
-- The menu-bar GUI is gone, and macOS 13 or later is required.
+- The menu bar app of 1.x is gone. 2.1 has a new, native one for macOS 14
+  and later: [Menu bar app](#menu-bar-app-macos). keepalive itself needs
+  macOS 13 or later.
 
 ## Building from source
 
@@ -567,7 +631,17 @@ list; the ones that break scripts:
 make check                    # gofmt, go vet for every OS, go test -race
 make build                    # bin/keepalive
 make docs                     # man pages and shell completions
+KEEPALIVE_SIGN=0 make app     # bin/KeepAlive.app, unsigned; needs Xcode 16
+make test-app                 # the menu bar app's tests
 KEEPALIVE_SIGN=0 make snapshot  # every release artifact in dist/, unsigned
+```
+
+`make app` does not replace an earlier build: move `bin/KeepAlive.app` away
+first. The app's source is in [macos](macos). To look at all of its screens
+without using it, draw them to PNG files:
+
+```sh
+swift run --package-path macos Snapshots OUTPUT_FOLDER "$PWD/bin/keepalive"
 ```
 
 `make snapshot` needs [GoReleaser](https://goreleaser.com). The Linux

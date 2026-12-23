@@ -6,7 +6,7 @@ Actions only runs CI. Pushing a tag does not start any workflow.
 
 ## One-time setup
 
-1. **Tools:** Xcode or the Command Line Tools (`codesign`, `xcrun notarytool`),
+1. **Tools:** Xcode 16 or later (`swift`, `codesign`, `xcrun notarytool`),
    GoReleaser v2 and GitHub CLI: `brew install goreleaser gh`. Docker is
    optional, for checking the Linux packages.
 
@@ -92,6 +92,9 @@ Actions only runs CI. Pushing a tag does not start any workflow.
    Every release publishes `Casks/keepalive.rb` to `stigoleg/homebrew-tap`
    and `keepalive.json` to `stigoleg/scoop-bucket`. No opt-in flag is needed.
    Snapshot builds generate both files locally without publishing them.
+   GoReleaser cannot make a cask for an app bundle, so `release.sh` fills in
+   `packaging/macos/keepalive-app.rb` and pushes `Casks/keepalive-app.rb`
+   itself, after the release.
 
 6. Do the checks under Verification on the published assets.
 
@@ -113,11 +116,21 @@ To see why notarization was rejected:
 - macOS ties the Accessibility grant for `--active` to the identifier and
   the team. Never change either, or every user has to grant the permission
   again.
+- The menu bar app is signed the same way as `io.github.stigoleg.keepalive.app`,
+  around a copy of the signed binary (`Contents/Helpers/keepalive`). What the
+  app runs uses the app's permissions, so that identifier must not change
+  either.
 - With `KEEPALIVE_NOTARIZE=1`, it zips the binary, submits it with
   `notarytool submit --wait`, and fails unless the status is `Accepted`.
   A bare command-line binary cannot be stapled. Gatekeeper checks the ticket
-  online the first time a downloaded (quarantined) copy runs.
-- The binary requires macOS 13 or later (`MACOSX_DEPLOYMENT_TARGET`).
+  online the first time a downloaded (quarantined) copy runs. The app is
+  notarized separately and carries its ticket.
+- The binary requires macOS 13 or later (`MACOSX_DEPLOYMENT_TARGET`), the app
+  macOS 14 (`macos/Package.swift` and `macos/App/Info.plist`).
+
+`scripts/macos-app.sh`, the second post hook, builds the app from `macos/`,
+has it signed and writes `dist/KeepAlive_<version>_darwin_universal.zip`, which
+`release.extra_files` adds to the release.
 
 | Variable | Effect |
 |---|---|
@@ -141,6 +154,10 @@ codesign -dv --verbose=4 "$b"          # Developer ID, io.github.stigoleg.keepal
                                        # flags=0x10000(runtime), Timestamp=…
 codesign --verify --strict --verbose=2 "$b"
 "$b" doctor
+a=dist/KeepAlive.app
+lipo -archs "$a/Contents/MacOS/KeepAlive"
+codesign --verify --deep --strict --verbose=2 "$a"
+codesign -dv "$a"                      # io.github.stigoleg.keepalive.app
 ```
 
 After a release, download the macOS archive from GitHub so that it is
@@ -151,6 +168,10 @@ spctl --assess --type open --context context:primary-signature -v keepalive
 # keepalive: accepted
 # source=Notarized Developer ID
 ```
+
+For the app, unzip its download and run
+`spctl --assess --type execute -v KeepAlive.app` and
+`xcrun stapler validate KeepAlive.app`.
 
 `macos-sign.sh` runs the same check after notarizing and fails unless it
 says `accepted`. `spctl --assess --type execute` is no use here: it rejects
