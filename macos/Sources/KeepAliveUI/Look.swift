@@ -137,13 +137,11 @@ private struct OrbPosition: PreferenceKey {
 
 extension View {
     /// The frame's color flows out from here.
-    func isFrameOrigin(_ isOrigin: Bool = true) -> some View {
+    func isFrameOrigin() -> some View {
         background {
-            if isOrigin {
-                GeometryReader { space in
-                    let frame = space.frame(in: .global)
-                    Color.clear.preference(key: OrbPosition.self, value: CGPoint(x: frame.midX, y: frame.midY))
-                }
+            GeometryReader { space in
+                let frame = space.frame(in: .global)
+                Color.clear.preference(key: OrbPosition.self, value: CGPoint(x: frame.midX, y: frame.midY))
             }
         }
     }

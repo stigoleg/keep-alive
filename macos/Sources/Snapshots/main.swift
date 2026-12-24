@@ -118,16 +118,18 @@ func shootAll() {
         $0.battery.threshold = 20
         $0.battery.pause = true
     }))
+    panel("terminal", model(state(own: false, origin: "terminal")))
     panel("replace", model(state(own: false, origin: "service"), replace: true))
     panel("problem", model(problem: CoreError("invalid argument \"1s\" for \"-d, --duration\" flag: duration must be at least 1m (got 1s)")))
 
     let idle = model()
     let awake = model(state { $0.endsAt = at(72.07) })
+    let terminal = model(state(own: false, origin: "terminal"))
     let runner = CommandRunner(core: core)
     preferences.command = "for i in 1 2 3; do echo \"file $i copied\"; done"
     try? runner.start(preferences.command, in: "/", options: SessionOptions())
     let pages: [(String, WindowPage, KeepAliveModel)] = [
-        ("defaults", .defaults, idle), ("defaults-awake", .defaults, awake), ("profile", .profile("work"), awake), ("command", .command, awake),
+        ("defaults", .defaults, idle), ("defaults-awake", .defaults, awake), ("defaults-terminal", .defaults, terminal), ("profile", .profile("work"), awake), ("command", .command, awake),
         ("service", .service, idle), ("general", .general, idle), ("health", .health, idle),
     ]
     for (name, page, model) in pages {
