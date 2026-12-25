@@ -173,3 +173,9 @@ jobs:
         run: |
           docker build -f test/docker/activity/Dockerfile -t keepalive-activity-e2e .
           docker run --rm keepalive-activity-e2e
+      # Installs the latest published release, not this commit.
+      - name: Install script on clean systems
+        if: ${{ !cancelled() }}
+        run: |
+          shellcheck install.sh test/docker/install/run.sh
+          test/docker/install/run.sh

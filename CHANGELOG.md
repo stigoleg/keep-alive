@@ -3,6 +3,15 @@
 All notable changes to keepalive. Releases before 2.0.0 are described on the
 [GitHub releases page](https://github.com/stigoleg/keep-alive/releases).
 
+## [Unreleased]
+
+### Added
+
+- **An install script for Linux**, also for a Mac without Homebrew. It
+  installs the latest version and picks the right package for the
+  distribution and the processor:
+  `curl -fsSL https://raw.githubusercontent.com/stigoleg/keep-alive/main/install.sh | sh`.
+
 ## [2.1.1] - 2026-12-25
 
 ### Fixed
