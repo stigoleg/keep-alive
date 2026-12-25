@@ -45,6 +45,10 @@ cleanup() {
 	rmdir "$tmp"
 }
 
+# real_path resolves links to the folder of a program: /usr/sbin is /usr/bin on
+# Fedora.
+real_path() { echo "$(cd "${1%/*}" && pwd -P)/${1##*/}"; }
+
 # package_kind prints which download this system installs.
 package_kind() {
 	if [ "$(uname -s)" = Darwin ] || [ -n "${KEEPALIVE_BIN_DIR:-}" ]; then
@@ -174,7 +178,7 @@ main() {
 	found=$(command -v keepalive || true)
 	if [ -z "$found" ]; then
 		say "${program%/*} is not in your PATH; add it to run keepalive by name"
-	elif [ "$found" != "$program" ]; then
+	elif [ "$(real_path "$found")" != "$(real_path "$program")" ]; then
 		say "note: your PATH finds another one first: $found"
 	fi
 	say "run \"keepalive\" to start, and \"keepalive doctor\" to see what -a needs here"
