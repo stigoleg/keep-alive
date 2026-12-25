@@ -4,6 +4,8 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/stigoleg/keep-alive)](https://goreportcard.com/report/github.com/stigoleg/keep-alive)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+![keepalive keeping the computer awake for two hours and simulating activity](docs/demo.gif)
+
 keepalive keeps your computer awake for a while, until a time, during work
 hours, while an app or a command runs, or until the battery runs low. It
 holds the operating system's own sleep inhibitors, so nothing changes in
@@ -49,23 +51,18 @@ without the command line tool (macOS 14 or later):
 brew install --cask stigoleg/tap/keepalive-app
 ```
 
-### Scoop (Windows)
-
-```powershell
-scoop bucket add stigoleg https://github.com/stigoleg/scoop-bucket
-scoop install keepalive
-```
-
-### Linux packages
-
-Download the package for your architecture (`amd64`, `arm64`, `386` or
-`armv7`) from the [releases page](https://github.com/stigoleg/keep-alive/releases/latest):
+### Install script (Linux)
 
 ```sh
-sudo apt install ./keepalive_2.0.1_linux_amd64.deb            # Debian, Ubuntu
-sudo dnf install ./keepalive_2.0.1_linux_amd64.rpm            # Fedora, RHEL
-sudo apk add --allow-untrusted keepalive_2.0.1_linux_amd64.apk  # Alpine
+curl -fsSL https://raw.githubusercontent.com/stigoleg/keep-alive/main/install.sh | sh
 ```
+
+[The script](install.sh) finds the latest release, downloads the `.deb`,
+`.rpm` or `.apk` for your distribution and processor, checks it against the
+release's checksums and installs it with `sudo`. Run it again to update.
+Without one of those package managers, and on a Mac without Homebrew, it puts
+the program in `/usr/local/bin`. To put it in a folder of your own, without
+`sudo`, end the line with `| KEEPALIVE_BIN_DIR=~/.local/bin sh`.
 
 The packages install a udev rule (`/usr/lib/udev/rules.d/60-keepalive-uinput.rules`)
 that gives the user at the seat access to `/dev/uinput` and load the
@@ -74,23 +71,40 @@ Activity also requires complete user-input monitoring, described below
 (see [Linux](#linux) for what that rule allows). They also install man
 pages and bash, zsh and fish completions.
 
+### Scoop (Windows)
+
+```powershell
+scoop bucket add stigoleg https://github.com/stigoleg/scoop-bucket
+scoop install keepalive
+```
+
 ### Direct download
 
-Every release has these archives, plus `checksums.txt`:
+Every release has these files on the
+[releases page](https://github.com/stigoleg/keep-alive/releases/latest), plus
+`checksums.txt`:
 
-| Platform | Archive |
+| Platform | File |
 |---|---|
 | macOS 13+ (Intel and Apple silicon) | `keepalive_<version>_darwin_universal.tar.gz` |
 | macOS 14+, the menu bar app | `KeepAlive_<version>_darwin_universal.zip` |
-| Linux | `keepalive_<version>_linux_<arch>.tar.gz` (`amd64`, `arm64`, `386`, `armv7`) |
+| Linux | `keepalive_<version>_linux_<arch>` as `.deb`, `.rpm`, `.apk` and `.tar.gz` |
 | Windows | `keepalive_<version>_windows_<arch>.zip` (`amd64`, `arm64`) |
 
+`<arch>` is your processor. Most PCs need `amd64`, the 64-bit Intel and AMD
+processors. `arm64` and `armv7` are for ARM, such as a Raspberry Pi. `386` is
+only for a 32-bit system; a 64-bit one refuses that package.
+
+These commands download the latest version, here for Debian and Ubuntu:
+
 ```sh
-VERSION=2.0.1
-curl -LO "https://github.com/stigoleg/keep-alive/releases/download/v$VERSION/keepalive_${VERSION}_darwin_universal.tar.gz"
-tar xzf "keepalive_${VERSION}_darwin_universal.tar.gz" keepalive
-sudo install -m 755 keepalive /usr/local/bin/
+VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/stigoleg/keep-alive/releases/latest | sed 's|.*/v||')
+curl -fLO "https://github.com/stigoleg/keep-alive/releases/download/v$VERSION/keepalive_${VERSION}_linux_amd64.deb"
+sudo apt install "./keepalive_${VERSION}_linux_amd64.deb"
 ```
+
+For the other packages, use `sudo dnf install ./<file>.rpm` or
+`sudo apk add --allow-untrusted <file>.apk`.
 
 Each archive also holds the man pages and shell completions. The macOS
 binary is signed with a Developer ID and notarized. The Windows zip has
@@ -135,8 +149,6 @@ first. `keepalive --help` lists everything, and every command has `--help`
 and a man page.
 
 ### The interactive UI
-
-![keepalive keeping the computer awake for two hours and simulating activity](docs/demo.gif)
 
 Run `keepalive` on a terminal to pick how long to stay awake and which
 options to use, then follow a dashboard with the time left, the activity
@@ -419,7 +431,7 @@ keepalive stop
 ```
 
 ```
-keepalive 2.0.1 · pid 4242 · started in a terminal at 10:02
+keepalive 2.1.1 · pid 4242 · started in a terminal at 10:02
   session     1h12m left (until 12:02); keeps the system and display awake
   activity    simulating input via CoreGraphics
   power       IOPMAssertion(PreventUserIdleSystemSleep, PreventUserIdleDisplaySleep, PreventSystemSleep)
@@ -648,8 +660,9 @@ swift run --package-path macos Snapshots OUTPUT_FOLDER "$PWD/bin/keepalive"
 
 `make snapshot` needs [GoReleaser](https://goreleaser.com). The Linux
 end-to-end tests run in Docker: `test/docker/power/run.sh` (sleep
-inhibitors against a mocked D-Bus) and `test/docker/activity` (activity
-simulation on X11). Releases are made with `make release`; see
+inhibitors against a mocked D-Bus), `test/docker/activity` (activity
+simulation on X11) and `test/docker/install/run.sh` (the install script, on
+clean systems). Releases are made with `make release`; see
 [RELEASING.md](RELEASING.md). Manual test checklists per platform are in
 [docs/testing](docs/testing).
 
