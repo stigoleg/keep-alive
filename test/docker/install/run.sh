@@ -9,7 +9,8 @@ logs=$(mktemp -d "${TMPDIR:-/tmp}/keepalive-install-test.XXXXXX")
 trap 'rm -f "$logs"/*.log; rmdir "$logs"' EXIT
 
 apt='apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null 2>&1'
-package='cat /install.sh | sh >/out 2>&1; cat /out; keepalive version &&
+package='cat /install.sh | sh >/out 2>&1 || { cat /out; exit 1; }
+	cat /out; keepalive version &&
 	test -f /usr/lib/udev/rules.d/60-keepalive-uinput.rules && ! grep "finds another one first" /out'
 
 # The commands below are for the shell in the container.
