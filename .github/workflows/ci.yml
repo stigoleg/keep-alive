@@ -3,9 +3,13 @@ name: CI
 # Releases are built, signed and notarized locally (make release, see
 # RELEASING.md); CI never publishes. A manual run (workflow_dispatch) also
 # uploads the unsigned snapshot artifacts as a fallback build.
+#
+# Pushes run it on main only. A branch with a pull request would otherwise run
+# every job twice, and the macOS jobs wait so long for a machine that GitHub
+# cancels some. Start it by hand for a branch without a pull request.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
