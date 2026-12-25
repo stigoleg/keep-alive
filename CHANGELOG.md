@@ -3,7 +3,7 @@
 All notable changes to keepalive. Releases before 2.0.0 are described on the
 [GitHub releases page](https://github.com/stigoleg/keep-alive/releases).
 
-## [Unreleased]
+## [2.1.2] - 2026-12-25
 
 ### Added
 
