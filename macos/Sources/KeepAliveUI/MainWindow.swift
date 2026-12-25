@@ -92,12 +92,17 @@ private struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // Whoever started the session; the marks below are only for the app's own.
+            HeroView(model: model, now: .now, isSmall: true)
+                .help("Click the KeepAlive icon in the menu bar to start, pause or stop")
+                .padding(.leading, 10)
+            FrameDivider().padding(.horizontal, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     let running = model.runningProfile
-                    item("Session Defaults", .defaults, isRunning: model.state.isRunning && model.state.own && running == nil, isOrigin: running == nil)
+                    item("Session Defaults", .defaults, isRunning: model.state.isRunning && model.state.own && running == nil)
                     ForEach(model.config?.profiles ?? [], id: \.self) { name in
-                        item(name, .profile(name), isRunning: running == name, isOrigin: running == name)
+                        item(name, .profile(name), isRunning: running == name)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -122,11 +127,10 @@ private struct Sidebar: View {
         .accessibilityLabel("Pages")
     }
 
-    private func item(_ title: String, _ to: WindowPage, isRunning: Bool, isOrigin: Bool) -> some View {
+    private func item(_ title: String, _ to: WindowPage, isRunning: Bool) -> some View {
         Button { navigation.page = to } label: {
             HStack(spacing: 10) {
                 Orb(content: .letter(title), isFilled: isRunning && model.state.snapshot?.paused.isEmpty == true, size: 18, onFrame: true)
-                    .isFrameOrigin(isOrigin)
                 Text(title).lineLimit(1).truncationMode(.tail)
             }
         }

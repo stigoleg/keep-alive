@@ -111,14 +111,16 @@ public struct PanelView: View {
 struct HeroView: View {
     let model: KeepAliveModel
     let now: Date
+    /// For the window: small, and nothing in it changes with the seconds.
+    var isSmall = false
     @Environment(\.theme) private var theme
 
     var body: some View {
         let state = model.state
-        let end = countdownEnd(state)
-        HStack(spacing: 14) {
-            Orb(content: .symbol(symbol(state)), isFilled: state.isRunning && state.snapshot?.paused.isEmpty == true, size: 64,
-                ring: left(state), onFrame: true)
+        let end = isSmall ? nil : countdownEnd(state)
+        HStack(spacing: isSmall ? 10 : 14) {
+            Orb(content: .symbol(symbol(state)), isFilled: state.isRunning && state.snapshot?.paused.isEmpty == true, size: isSmall ? 34 : 64,
+                ring: isSmall ? nil : left(state), onFrame: true)
                 .isFrameOrigin()
             VStack(alignment: .leading, spacing: 1) {
                 Group {
@@ -127,20 +129,20 @@ struct HeroView: View {
                             .accessibilityLabel("Time left")
                             .accessibilityValue(Wording.short(end.timeIntervalSince(now)))
                     } else {
-                        Text(Wording.headline(state)).font(.friendly(.title2, .bold))
+                        Text(Wording.headline(state)).font(.friendly(isSmall ? .headline : .title2, .bold))
                     }
                 }
                 .foregroundStyle(theme.onFrame.color)
                 Group {
                     let note = note(state, hasCountdown: end != nil)
-                    if !note.isEmpty { Text(note) }
+                    if !note.isEmpty { Text(note).font(isSmall ? .subheadline : .body) }
                     let by = Wording.startedBy(state)
                     if !by.isEmpty { Text(by).font(.subheadline) }
                 }
                 .foregroundStyle(theme.onFrameSecondary.color)
             }
             .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
         .accessibilityElement(children: .combine)

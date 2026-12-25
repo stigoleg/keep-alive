@@ -294,8 +294,9 @@ Applications. Then open KeepAlive.
 - [ ] Start a session and quit the app: `keepalive status` exits 3, and
   `pmset -g assertions | grep keepalive` prints nothing. The same after
   `killall -9 KeepAlive`.
-- [ ] With `keepalive --plain -d 30` in a terminal, the panel shows that
-  session as started in a terminal, and can pause and stop it.
+- [ ] With `keepalive --plain -d 30` in a terminal, the panel and the window
+  (Settings) show that session as started in a terminal, and the panel can
+  pause and stop it.
 - [ ] Settings → `Open at login`, then log out and back in: the cup is there.
 - [ ] Login Service → Install and Start: step 10 holds, with the
   `keepalive` inside the app. Remove it again.

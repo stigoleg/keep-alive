@@ -150,6 +150,22 @@ struct CoreTests {
         }
     }
 
+    @Test func aSessionFromATerminal() async throws {
+        try await with { box in
+            let terminal = box.core.process(["--plain"])
+            (terminal.standardInput, terminal.standardOutput, terminal.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+            try terminal.run()
+            defer { terminal.terminate() }
+            let m = try await box.model() // opened later
+            try await wait("the session") { m.state.isRunning }
+            #expect(!m.state.own && m.state.pid == Int(terminal.processIdentifier))
+            #expect(Wording.startedBy(m.state) == "Started in a terminal")
+            await m.stop()
+            #expect(m.problem == nil)
+            try await wait("its end") { !m.state.isRunning && !terminal.isRunning }
+        }
+    }
+
     @Test func quittingEndsTheSession() async throws {
         try await with { box in
             let (first, second) = (try await box.model(), try await box.model())

@@ -3,6 +3,13 @@
 All notable changes to keepalive. Releases before 2.0.0 are described on the
 [GitHub releases page](https://github.com/stigoleg/keep-alive/releases).
 
+## [Unreleased]
+
+### Fixed
+
+- **KeepAlive.app:** the window shows the running session, also one from a
+  terminal or the login service. Only the menu bar icon and its panel did.
+
 ## [2.1.0] - 2026-12-23
 
 ### Added

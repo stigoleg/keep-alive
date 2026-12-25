@@ -179,7 +179,8 @@ behave the same and share the [config file](#configuration):
 - The panel's switches start from the config file. Its duration and work
   hours are for a terminal and the login service: in the panel you choose
   them yourself, or start a profile that has them.
-- **Settings** opens the app's window. It edits the config file, with a page
+- **Settings** opens the app's window. It shows the running session at the
+  top left, whoever started it. It edits the config file, with a page
   for the session defaults and one for each profile, and has the login
   service and a health check (`keepalive doctor`). There you can also open
   the app at login and choose what it starts.
