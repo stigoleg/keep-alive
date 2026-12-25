@@ -191,6 +191,10 @@ docker run --rm -v "$PWD/dist":/dist:ro ubuntu:24.04 sh -c '
   keepalive version && cat /usr/lib/udev/rules.d/60-keepalive-uinput.rules'
 ```
 
+`test/docker/install/run.sh` runs `install.sh` in clean containers and
+installs the published release. The script builds the download's name itself,
+so change it together with `name_template` in `.goreleaser.yml`.
+
 **Teams presence (macOS).** This checks that `--active` keeps Microsoft
 Teams Available in practice:
 
