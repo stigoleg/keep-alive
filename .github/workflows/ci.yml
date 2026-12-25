@@ -20,10 +20,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# GitHub is short of macOS machines, so everything that needs one shares two
+# jobs. "!cancelled()" runs a check also when an earlier one failed.
 jobs:
-  lint:
-    name: Lint
-    # macOS so that go vet also checks the darwin cgo files.
+  macos:
+    name: macOS (lint, test, build)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -32,86 +33,29 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: make fmt-check
+      # On macOS, go vet also checks the darwin cgo files.
       - name: go vet (darwin, linux, windows)
+        if: ${{ !cancelled() }}
         run: make vet
       - name: Release publishing checks
+        if: ${{ !cancelled() }}
         run: make test-release
-
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
       - name: go test -race
-        if: runner.os != 'Windows'
+        if: ${{ !cancelled() }}
         run: go test -race ./...
-      # The race detector needs cgo and the runner's MinGW gcc. Compile the
-      # race-enabled tests first; only if the toolchain cannot build them,
-      # fall back to a plain run instead of failing on the toolchain.
-      - name: go test -race (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
+      # The release builds darwin with cgo.
+      - name: go build (darwin/amd64 darwin/arm64, cgo=1)
+        if: ${{ !cancelled() }}
         env:
           CGO_ENABLED: "1"
         run: |
-          if go test -race -count=1 -run '^$' ./... >race-build.log 2>&1; then
-            go test -race ./...
-          else
-            cat race-build.log
-            echo "::warning::the race detector does not build on this runner; running without -race"
-            CGO_ENABLED=0 go test ./...
-          fi
-
-  cross-build:
-    name: Build (cgo=${{ matrix.cgo }}, ${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Release builds: darwin with cgo, everything else without.
-          - runner: macos-latest
-            cgo: "1"
-            targets: darwin/amd64 darwin/arm64
-          - runner: ubuntu-latest
-            cgo: "0"
-            targets: >-
-              linux/amd64 linux/arm64 linux/386 linux/arm
-              windows/amd64 windows/arm64 darwin/amd64 darwin/arm64
-          # Native cgo build on Linux (go install with a C toolchain).
-          - runner: ubuntu-latest
-            cgo: "1"
-            targets: linux/amd64
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: go build
-        env:
-          CGO_ENABLED: ${{ matrix.cgo }}
-          TARGETS: ${{ matrix.targets }}
-        run: |
-          for t in $TARGETS; do
-            goos=${t%/*} goarch=${t#*/}
-            echo "::group::$goos/$goarch cgo=$CGO_ENABLED"
-            GOOS=$goos GOARCH=$goarch GOARM=7 go build -trimpath -o /dev/null ./cmd/keepalive
-            if [ "$goos" = windows ]; then
-              GOOS=$goos GOARCH=$goarch go build -trimpath -ldflags "-H windowsgui" -o /dev/null ./cmd/keepalive
-            fi
-            echo "::endgroup::"
+          for goarch in amd64 arm64; do
+            GOOS=darwin GOARCH=$goarch go build -trimpath -o /dev/null ./cmd/keepalive
           done
 
-  goreleaser:
-    name: GoReleaser snapshot
-    # The release config builds darwin with cgo, so it needs a Mac.
+  macos-package:
+    name: macOS (GoReleaser snapshot, menu bar app)
+    # The release config builds darwin with cgo and the app with Swift.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -147,18 +91,76 @@ jobs:
             dist/*.apk
             dist/checksums.txt
           retention-days: 14
+      - name: swift test, against this keepalive
+        if: ${{ !cancelled() }}
+        run: make test-app
 
-  menu-bar-app:
-    name: Menu bar app
-    # The GoReleaser snapshot job also builds the app bundle.
-    runs-on: macos-latest
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: swift test, against this keepalive
-        run: make test-app
+      - name: go test -race
+        if: runner.os != 'Windows'
+        run: go test -race ./...
+      # The race detector needs cgo and the runner's MinGW gcc. Compile the
+      # race-enabled tests first; only if the toolchain cannot build them,
+      # fall back to a plain run instead of failing on the toolchain.
+      - name: go test -race (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          if go test -race -count=1 -run '^$' ./... >race-build.log 2>&1; then
+            go test -race ./...
+          else
+            cat race-build.log
+            echo "::warning::the race detector does not build on this runner; running without -race"
+            CGO_ENABLED=0 go test ./...
+          fi
+
+  cross-build:
+    name: Build (cgo=${{ matrix.cgo }}, ubuntu-latest)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Release builds without cgo, and darwin without it too.
+          - cgo: "0"
+            targets: >-
+              linux/amd64 linux/arm64 linux/386 linux/arm
+              windows/amd64 windows/arm64 darwin/amd64 darwin/arm64
+          # Native cgo build on Linux (go install with a C toolchain).
+          - cgo: "1"
+            targets: linux/amd64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go build
+        env:
+          CGO_ENABLED: ${{ matrix.cgo }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for t in $TARGETS; do
+            goos=${t%/*} goarch=${t#*/}
+            echo "::group::$goos/$goarch cgo=$CGO_ENABLED"
+            GOOS=$goos GOARCH=$goarch GOARM=7 go build -trimpath -o /dev/null ./cmd/keepalive
+            if [ "$goos" = windows ]; then
+              GOOS=$goos GOARCH=$goarch go build -trimpath -ldflags "-H windowsgui" -o /dev/null ./cmd/keepalive
+            fi
+            echo "::endgroup::"
+          done
 
   docker-e2e:
     name: Linux E2E (Docker)
